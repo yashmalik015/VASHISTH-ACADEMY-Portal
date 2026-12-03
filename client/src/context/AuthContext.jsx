@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
-import api, { setCsrfToken } from '../services/api';
+import api, { getAuthToken, setAuthToken, setCsrfToken } from '../services/api';
 import { useToast } from './ToastContext';
 
 const AuthContext = createContext(null);
@@ -60,8 +60,10 @@ export function AuthProvider({ children }) {
     }
 
     const socketUrl = import.meta.env.VITE_SOCKET_URL || '/';
+    const token = getAuthToken();
     const socket = io(socketUrl, {
       withCredentials: true,
+      auth: token ? { token } : undefined,
       transports: ['websocket', 'polling'],
     });
     socketRef.current = socket;
@@ -120,6 +122,7 @@ export function AuthProvider({ children }) {
     try {
       await api.post('/auth/logout');
     } finally {
+      setAuthToken('');
       setUser(null);
       setProfile(null);
       setUnreadNotifications(0);

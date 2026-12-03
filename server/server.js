@@ -23,31 +23,50 @@ const studentRoutes = require('./routes/studentRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 
+const CLIENT_URL_LIST = String(env.CLIENT_URL || '')
+  .split(',')
+  .map((u) => u.trim())
+  .filter(Boolean);
+
 const ALLOWED_ORIGINS = [
-  env.CLIENT_URL,
+  ...CLIENT_URL_LIST,
   'http://localhost:5173',
   'http://localhost:5174',
   'http://localhost:4173',
 ];
 
+const isAllowedOrigin = (origin, callback) => {
+  if (!origin) return callback(null, true);
+  if (ALLOWED_ORIGINS.includes(origin) || /\.vercel\.app$/i.test(origin)) {
+    return callback(null, true);
+  }
+  return callback(new Error('Not allowed by CORS'));
+};
+
 const io = new Server(server, {
   cors: {
-    origin: ALLOWED_ORIGINS,
+    origin: isAllowedOrigin,
     credentials: true,
   },
 });
 
 io.use((socket, next) => {
   try {
-    const cookieHeader = socket.handshake.headers.cookie || '';
-    const match = cookieHeader
-      .split(';')
-      .map((c) => c.trim())
-      .find((c) => c.startsWith(`${COOKIE_NAME}=`));
-    if (match) {
-      const token = decodeURIComponent(match.split('=')[1]);
+    let token = socket.handshake.auth?.token || '';
+    if (!token) {
+      const cookieHeader = socket.handshake.headers.cookie || '';
+      const match = cookieHeader
+        .split(';')
+        .map((c) => c.trim())
+        .find((c) => c.startsWith(`${COOKIE_NAME}=`));
+      if (match) {
+        token = decodeURIComponent(match.split('=')[1]);
+      }
+    }
+    if (token) {
       const decoded = jwt.verify(token, env.JWT_SECRET);
       socket.userId = decoded.sub;
     }
@@ -73,19 +92,56 @@ app.use(
 );
 app.use(
   cors({
-    origin: ALLOWED_ORIGINS,
+    origin: isAllowedOrigin,
     credentials: true,
   })
 );
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 app.use(cookieParser());
-app.use('/uploads', express.static(path.resolve(__dirname, 'uploads')));
-app.use('/api', apiLimiter, csrfProtection);
+const UPLOAD_DIR = process.env.VERCEL
+  ? '/tmp/va-uploads'
+  : path.resolve(__dirname, 'uploads');
+
+app.use('/uploads', express.static(UPLOAD_DIR));
+
+let initPromise = null;
+async function ensureInitialized() {
+  if (!initPromise) {
+    initPromise = (async () => {
+      await connectDatabase();
+      await seedIfEmpty();
+      await require('./models/Attendance').syncIndexes().catch(() => {});
+    })();
+  }
+  return initPromise;
+}
+
+app.get('/', (_req, res) => {
+  res.json({ success: true, service: 'vashisth-academy-api', status: 'ok', health: '/api/health' });
+});
 
 app.get('/api/health', (_req, res) => {
-  res.json({ success: true, status: 'ok', service: 'vashisth-academy-api' });
+  const mongoose = require('mongoose');
+  res.json({
+    success: true,
+    status: 'ok',
+    service: 'vashisth-academy-api',
+    dbReady: mongoose.connection.readyState === 1,
+  });
 });
+
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureInitialized();
+    next();
+  } catch (err) {
+    initPromise = null;
+    next(err);
+  }
+});
+
+app.use('/api', apiLimiter, csrfProtection);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/public', publicRoutes);
@@ -98,9 +154,7 @@ app.use(notFoundHandler);
 app.use(errorHandler);
 
 async function startServer() {
-  await connectDatabase();
-  await seedIfEmpty();
-  await require('./models/Attendance').syncIndexes().catch(() => {});
+  await ensureInitialized();
 
   server.listen(env.PORT, () => {
     console.log(`[SERVER] Vashisth Academy API running on http://localhost:${env.PORT}`);
@@ -132,4 +186,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { app, server, startServer };
+module.exports = { app, server, startServer, ensureInitialized };

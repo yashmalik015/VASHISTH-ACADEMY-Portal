@@ -102,7 +102,7 @@ exports.register = asyncHandler(async (req, res) => {
     streakDays: 1,
   });
 
-  const verifyUrl = `${env.CLIENT_URL}/verify-email?token=${rawVerifyToken}`;
+  const verifyUrl = `${env.PRIMARY_CLIENT_URL}/verify-email?token=${rawVerifyToken}`;
   await sendMail({
     to: normalizedEmail,
     subject: 'Verify your Vashisth Academy student account',
@@ -110,13 +110,14 @@ exports.register = asyncHandler(async (req, res) => {
     text: `Welcome to Vashisth Academy! Student ID: ${studentId}. Verify at: ${verifyUrl}`,
   });
 
-  issueAuthCookie(res, user._id);
+  const token = issueAuthCookie(res, user._id);
   const csrfToken = issueCsrfCookie(res);
   const payload = await buildUserPayload(user);
 
   res.status(201).json({
     success: true,
     message: 'Registration successful! Welcome to Vashisth Academy.',
+    token,
     csrfToken,
     ...payload,
   });
@@ -169,13 +170,14 @@ exports.login = asyncHandler(async (req, res) => {
   user.lastLoginAt = new Date();
   await user.save();
 
-  issueAuthCookie(res, user._id);
+  const token = issueAuthCookie(res, user._id);
   const csrfToken = issueCsrfCookie(res);
   const payload = await buildUserPayload(user);
 
   res.json({
     success: true,
     message: 'Signed in successfully.',
+    token,
     csrfToken,
     ...payload,
   });
@@ -263,13 +265,14 @@ exports.googleLogin = asyncHandler(async (req, res) => {
     await user.save();
   }
 
-  issueAuthCookie(res, user._id);
+  const token = issueAuthCookie(res, user._id);
   const csrfToken = issueCsrfCookie(res);
   const payload = await buildUserPayload(user);
 
   res.json({
     success: true,
     message: 'Signed in with Google successfully.',
+    token,
     csrfToken,
     ...payload,
   });
@@ -385,7 +388,7 @@ exports.forgotPassword = asyncHandler(async (req, res) => {
     user.resetPasswordExpires = new Date(Date.now() + 60 * 60 * 1000);
     await user.save();
 
-    const resetUrl = `${env.CLIENT_URL}/reset-password?token=${rawToken}`;
+    const resetUrl = `${env.PRIMARY_CLIENT_URL}/reset-password?token=${rawToken}`;
     await sendMail({
       to: user.email,
       subject: 'Vashisth Academy - Password Reset Request',

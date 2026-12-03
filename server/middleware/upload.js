@@ -4,7 +4,9 @@ const crypto = require('crypto');
 const multer = require('multer');
 const ApiError = require('../utils/ApiError');
 
-const uploadDir = path.resolve(__dirname, '../uploads');
+const uploadDir = process.env.VERCEL
+  ? '/tmp/va-uploads'
+  : path.resolve(__dirname, '../uploads');
 fs.mkdirSync(uploadDir, { recursive: true });
 
 const ALLOWED_MIME_TYPES = new Set([

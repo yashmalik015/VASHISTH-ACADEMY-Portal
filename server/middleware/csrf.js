@@ -16,10 +16,11 @@ const PUBLIC_AUTH_PATHS = new Set([
 
 function issueCsrfCookie(res) {
   const token = crypto.randomBytes(24).toString('hex');
+  const isProd = env.NODE_ENV === 'production';
   res.cookie(CSRF_COOKIE, token, {
     httpOnly: false,
-    sameSite: 'lax',
-    secure: env.NODE_ENV === 'production',
+    sameSite: isProd ? 'none' : 'lax',
+    secure: isProd,
     maxAge: 7 * 24 * 60 * 60 * 1000,
     path: '/',
   });

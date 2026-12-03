@@ -1,11 +1,34 @@
 import axios from 'axios';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
+const BACKEND_ORIGIN = API_BASE.startsWith('http') ? API_BASE.replace(/\/api\/?$/, '') : '';
+const TOKEN_STORAGE_KEY = 'va_auth_token';
 
 let memoryCsrfToken = '';
+let memoryAuthToken = '';
+
+try {
+  memoryAuthToken = localStorage.getItem(TOKEN_STORAGE_KEY) || '';
+} catch {
+  memoryAuthToken = '';
+}
 
 export function setCsrfToken(token) {
   if (token) memoryCsrfToken = token;
+}
+
+export function getAuthToken() {
+  return memoryAuthToken;
+}
+
+export function setAuthToken(token) {
+  memoryAuthToken = token || '';
+  try {
+    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore storage quota/privacy mode errors
+  }
 }
 
 function getCookie(name) {
@@ -21,6 +44,9 @@ const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
+  if (memoryAuthToken && !config.headers.Authorization) {
+    config.headers.Authorization = `Bearer ${memoryAuthToken}`;
+  }
   const method = (config.method || 'get').toUpperCase();
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
     const csrf = getCookie('va_csrf') || memoryCsrfToken;
@@ -35,6 +61,9 @@ api.interceptors.response.use(
   (response) => {
     if (response.data?.csrfToken) {
       setCsrfToken(response.data.csrfToken);
+    }
+    if (response.data?.token) {
+      setAuthToken(response.data.token);
     }
     return response;
   },
@@ -53,7 +82,7 @@ export function resolveAssetUrl(url) {
     return url;
   }
   if (url.startsWith('/uploads')) {
-    return url;
+    return BACKEND_ORIGIN ? `${BACKEND_ORIGIN}${url}` : url;
   }
   return url;
 }

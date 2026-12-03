@@ -10,11 +10,12 @@ function issueAuthCookie(res, userId) {
   const token = jwt.sign({ sub: userId.toString() }, env.JWT_SECRET, {
     expiresIn: env.JWT_EXPIRES_IN,
   });
+  const isProd = env.NODE_ENV === 'production';
 
   res.cookie(COOKIE_NAME, token, {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: env.NODE_ENV === 'production',
+    sameSite: isProd ? 'none' : 'lax',
+    secure: isProd,
     maxAge: 7 * 24 * 60 * 60 * 1000,
     path: '/',
   });
@@ -23,10 +24,11 @@ function issueAuthCookie(res, userId) {
 }
 
 function clearAuthCookie(res) {
+  const isProd = env.NODE_ENV === 'production';
   res.clearCookie(COOKIE_NAME, {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: env.NODE_ENV === 'production',
+    sameSite: isProd ? 'none' : 'lax',
+    secure: isProd,
     path: '/',
   });
 }

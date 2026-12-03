@@ -3,10 +3,14 @@ const dotenv = require('dotenv');
 
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
+const rawClientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+const primaryClientUrl = rawClientUrl.split(',')[0].trim().replace(/\/+$/, '');
+
 const env = {
   NODE_ENV: process.env.NODE_ENV || 'development',
   PORT: Number(process.env.PORT) || 5000,
-  CLIENT_URL: process.env.CLIENT_URL || 'http://localhost:5173',
+  CLIENT_URL: rawClientUrl,
+  PRIMARY_CLIENT_URL: primaryClientUrl,
   MONGODB_URI: process.env.MONGODB_URI || '',
   JWT_SECRET: process.env.JWT_SECRET || 'vashisth_academy_fallback_dev_secret_change_in_prod',
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '7d',

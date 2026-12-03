@@ -605,7 +605,8 @@ exports.createLecture = asyncHandler(async (req, res) => {
 function removeLocalUploadIfUnused(assetUrl) {
   if (!assetUrl || !String(assetUrl).startsWith('/uploads/')) return;
   const filename = path.basename(assetUrl);
-  const fullPath = path.join(__dirname, '..', 'uploads', filename);
+  const uploadBase = process.env.VERCEL ? '/tmp/va-uploads' : path.join(__dirname, '..', 'uploads');
+  const fullPath = path.join(uploadBase, filename);
   if (fs.existsSync(fullPath)) {
     try {
       fs.unlinkSync(fullPath);
