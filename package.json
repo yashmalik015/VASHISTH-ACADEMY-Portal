@@ -1,0 +1,16 @@
+{
+  "name": "vashisth-academy-lms",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vashisth Academy Full-Stack Learning Management System",
+  "scripts": {
+    "dev": "concurrently \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
+    "server": "npm run dev --prefix server",
+    "client": "npm run dev --prefix client",
+    "seed": "npm run seed --prefix server",
+    "build": "npm run build --prefix client"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
