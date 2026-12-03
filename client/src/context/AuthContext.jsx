@@ -59,7 +59,18 @@ export function AuthProvider({ children }) {
       return;
     }
 
-    const socketUrl = import.meta.env.VITE_SOCKET_URL || '/';
+    const isLocalHost =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+    const configuredSocketUrl = import.meta.env.VITE_SOCKET_URL || '';
+    const isVercelServerlessBackend = configuredSocketUrl.includes('.vercel.app');
+
+    // Vercel serverless functions do not support persistent Socket.IO WebSockets; use focus/visibility sync there
+    if ((!configuredSocketUrl && !isLocalHost) || isVercelServerlessBackend) {
+      return undefined;
+    }
+
+    const socketUrl = configuredSocketUrl || '/';
     const token = getAuthToken();
     const socket = io(socketUrl, {
       withCredentials: true,
