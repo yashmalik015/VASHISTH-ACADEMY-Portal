@@ -1,6 +1,7 @@
 import axios from 'axios';
 
-const API_BASE = import.meta.env.VITE_API_URL || '/api';
+const rawApiBase = String(import.meta.env.VITE_API_URL || '/api').trim().replace(/\/+$/, '');
+const API_BASE = rawApiBase === '' ? '/api' : rawApiBase.endsWith('/api') ? rawApiBase : `${rawApiBase}/api`;
 const BACKEND_ORIGIN = API_BASE.startsWith('http') ? API_BASE.replace(/\/api\/?$/, '') : '';
 const TOKEN_STORAGE_KEY = 'va_auth_token';
 

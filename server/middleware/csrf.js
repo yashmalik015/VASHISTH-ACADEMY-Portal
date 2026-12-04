@@ -12,6 +12,13 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/api/auth/reset-password',
   '/api/auth/verify-email',
   '/api/auth/logout',
+  '/auth/login',
+  '/auth/register',
+  '/auth/google',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+  '/auth/verify-email',
+  '/auth/logout',
 ]);
 
 function issueCsrfCookie(res) {
@@ -29,7 +36,8 @@ function issueCsrfCookie(res) {
 
 function csrfProtection(req, res, next) {
   if (SAFE_METHODS.has(req.method)) return next();
-  if (PUBLIC_AUTH_PATHS.has(req.path)) return next();
+  const cleanOriginal = (req.originalUrl || '').split('?')[0];
+  if (PUBLIC_AUTH_PATHS.has(req.path) || PUBLIC_AUTH_PATHS.has(cleanOriginal)) return next();
 
   // Only enforce double-submit CSRF when authenticating via browser cookies
   if (!req.cookies?.va_token) return next();

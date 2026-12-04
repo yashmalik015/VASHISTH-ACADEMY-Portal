@@ -99,6 +99,13 @@ app.use(
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 app.use(cookieParser());
+app.use((req, _res, next) => {
+  if (/^\/(auth|public|classes|students|admin|health)(\/|$)/.test(req.url)) {
+    req.url = `/api${req.url}`;
+  }
+  next();
+});
+
 const UPLOAD_DIR = process.env.VERCEL
   ? '/tmp/va-uploads'
   : path.resolve(__dirname, 'uploads');
