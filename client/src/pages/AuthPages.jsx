@@ -62,7 +62,13 @@ export function LoginPage() {
       const mfa = mfaStep && totpCode.trim() ? { totpCode: totpCode.trim() } : undefined;
       const loggedUser = await login(email, password, mfa);
       toast.success(`Welcome back, ${loggedUser.fullName}!`);
-      navigate(loggedUser.role === 'admin' ? '/admin' : '/student');
+      navigate(
+        loggedUser.role === 'admin'
+          ? '/admin'
+          : loggedUser.needsOnboarding
+            ? '/onboarding'
+            : '/student'
+      );
     } catch (err) {
       if (err.response?.data?.mfaRequired) {
         setMfaStep(true);
@@ -80,7 +86,13 @@ export function LoginPage() {
     try {
       const loggedUser = await googleLogin(credential);
       toast.success(`Signed in as ${loggedUser.fullName}`);
-      navigate(loggedUser.role === 'admin' ? '/admin' : '/student');
+      navigate(
+        loggedUser.role === 'admin'
+          ? '/admin'
+          : loggedUser.needsOnboarding
+            ? '/onboarding'
+            : '/student'
+      );
     } catch (err) {
       setError(err.friendlyMessage);
     }
@@ -292,7 +304,13 @@ export function RegisterPage() {
     try {
       const loggedUser = await googleLogin(credential, form.classId);
       toast.success(`Welcome to Vashisth Academy, ${loggedUser.fullName}!`);
-      navigate('/student');
+      navigate(
+        loggedUser.role === 'admin'
+          ? '/admin'
+          : loggedUser.needsOnboarding
+            ? '/onboarding'
+            : '/student'
+      );
     } catch (err) {
       setError(err.friendlyMessage);
     }
@@ -659,6 +677,218 @@ export function VerifyEmailPage() {
         <Link to="/login" className="inline-block px-5 py-2.5 rounded-xl bg-[#3F22D3] text-white text-sm font-semibold">
           Go to Sign In
         </Link>
+      </div>
+    </div>
+  );
+}
+
+export function StudentOnboardingPage() {
+  const { user, completeOnboarding, logout } = useAuth();
+  const toast = useToast();
+  const navigate = useNavigate();
+
+  const [classes, setClasses] = useState(FALLBACK_CLASSES);
+  const [form, setForm] = useState(() => ({
+    fullName: user?.fullName || '',
+    classId: user?.classId?._id || user?.classId || '',
+    phone: user?.phone || '',
+    guardianName: '',
+    guardianPhone: '',
+    address: '',
+  }));
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api
+      .get('/public/classes')
+      .then(({ data }) => {
+        const list = data.classes || [];
+        if (list.length > 0) {
+          setClasses(list);
+          setForm((prev) => {
+            if (!prev.classId) return prev;
+            const byId = list.find((c) => c._id === prev.classId);
+            if (byId) return prev;
+            const byNum = list.find((c) => String(c.number) === String(prev.classId));
+            return byNum ? { ...prev, classId: byNum._id } : prev;
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (!form.classId) {
+      setError('Please select your Class (1–12).');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const isObjectId = /^[0-9a-fA-F]{24}$/.test(String(form.classId));
+      const payload = {
+        fullName: form.fullName,
+        phone: form.phone,
+        guardianName: form.guardianName,
+        guardianPhone: form.guardianPhone,
+        address: form.address,
+        ...(isObjectId ? { classId: form.classId } : { classNumber: Number(form.classId) }),
+      };
+      await completeOnboarding(payload);
+      toast.success('Student profile completed! Welcome to Vashisth Academy.');
+      navigate('/student', { replace: true });
+    } catch (err) {
+      setError(err.friendlyMessage);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-10 px-4">
+      <div className="max-w-md w-full mx-auto">
+        <div className="bg-white rounded-3xl border border-slate-200 shadow-xl p-7 sm:p-8 space-y-5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <img src="/logo.jpg" alt="Vashisth Academy" className="w-11 h-11 rounded-xl border border-slate-200 object-contain p-0.5" />
+              <div>
+                <h1 className="font-display text-xl font-extrabold text-slate-900">Complete Your Profile</h1>
+                <p className="text-xs text-slate-500">
+                  {user?.studentId ? `Student ID: ${user.studentId} • ` : ''}Select your class & guardian details
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                await logout();
+                navigate('/login');
+              }}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-800"
+            >
+              Sign out
+            </button>
+          </div>
+
+          <div className="rounded-xl bg-indigo-50/70 border border-indigo-100 px-3.5 py-2.5 text-xs text-indigo-900">
+            First-time setup for <strong>{user?.email}</strong>. Your class selection enrolls you in that class&apos;s subjects and can only be changed later by an administrator.
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label htmlFor="ob-name" className="block text-sm font-semibold text-slate-700 mb-1">
+                Full Name
+              </label>
+              <input
+                id="ob-name"
+                type="text"
+                required
+                value={form.fullName}
+                onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base sm:text-sm min-h-[48px]"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="ob-class" className="block text-sm font-semibold text-slate-700 mb-1">
+                  Class (1–12) *
+                </label>
+                <select
+                  id="ob-class"
+                  required
+                  value={form.classId}
+                  onChange={(e) => setForm({ ...form, classId: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base sm:text-sm min-h-[48px] bg-white"
+                >
+                  <option value="">Select Class (1–12)</option>
+                  {classes.map((c) => (
+                    <option key={c._id} value={c._id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="ob-phone" className="block text-sm font-semibold text-slate-700 mb-1">
+                  Phone Number *
+                </label>
+                <input
+                  id="ob-phone"
+                  type="tel"
+                  required
+                  value={form.phone}
+                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  placeholder="+91 98765 43210"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base sm:text-sm min-h-[48px]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="ob-gname" className="block text-sm font-semibold text-slate-700 mb-1">
+                  Guardian Name *
+                </label>
+                <input
+                  id="ob-gname"
+                  type="text"
+                  required
+                  value={form.guardianName}
+                  onChange={(e) => setForm({ ...form, guardianName: e.target.value })}
+                  placeholder="Parent / Guardian Name"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base sm:text-sm min-h-[48px]"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="ob-gphone" className="block text-sm font-semibold text-slate-700 mb-1">
+                  Guardian Phone *
+                </label>
+                <input
+                  id="ob-gphone"
+                  type="tel"
+                  required
+                  value={form.guardianPhone}
+                  onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })}
+                  placeholder="+91 98765 43210"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base sm:text-sm min-h-[48px]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="ob-address" className="block text-sm font-semibold text-slate-700 mb-1">
+                Address <span className="text-xs font-normal text-slate-400">(Optional)</span>
+              </label>
+              <input
+                id="ob-address"
+                type="text"
+                value={form.address}
+                onChange={(e) => setForm({ ...form, address: e.target.value })}
+                placeholder="City / Residential address"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base sm:text-sm min-h-[48px]"
+              />
+            </div>
+
+            {error && (
+              <div role="alert" className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-semibold text-rose-700">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-3 px-4 rounded-xl bg-[#3F22D3] hover:bg-[#331BB3] text-white font-semibold text-sm transition-colors disabled:opacity-60 min-h-[48px]"
+            >
+              {submitting ? 'Saving Profile...' : 'Save & Continue to Portal'}
+            </button>
+          </form>
+        </div>
       </div>
     </div>
   );

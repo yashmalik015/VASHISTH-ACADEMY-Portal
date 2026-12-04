@@ -68,6 +68,10 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    needsOnboarding: {
+      type: Boolean,
+      default: false,
+    },
     classId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Class',
@@ -163,6 +167,7 @@ userSchema.methods.toSafeJSON = function toSafeJSON() {
     isEmailVerified: this.isEmailVerified,
     isActive: this.isActive,
     mustChangePassword: this.mustChangePassword,
+    needsOnboarding: Boolean(this.needsOnboarding),
     mfaEnabled: Boolean(this.mfaEnabled),
     classId: this.classId,
     studentId: this.studentId,

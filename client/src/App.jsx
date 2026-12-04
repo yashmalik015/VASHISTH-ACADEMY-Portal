@@ -1,7 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ToastProvider } from './context/ToastContext';
 import { AuthProvider } from './context/AuthContext';
-import { GuestOnly, RequireAdmin, RequireAuth } from './routes/ProtectedRoute';
+import { GuestOnly, RequireAdmin, RequireAuth, RequireOnboarding } from './routes/ProtectedRoute';
 
 import LandingPage from './pages/LandingPage';
 import ClassDetailPage from './pages/ClassDetailPage';
@@ -10,6 +10,7 @@ import {
   LoginPage,
   RegisterPage,
   ResetPasswordPage,
+  StudentOnboardingPage,
   VerifyEmailPage,
 } from './pages/AuthPages';
 
@@ -79,6 +80,10 @@ export default function App() {
               <Route path="/register" element={<RegisterPage />} />
               <Route path="/forgot-password" element={<ForgotPasswordPage />} />
               <Route path="/reset-password" element={<ResetPasswordPage />} />
+            </Route>
+
+            <Route element={<RequireOnboarding />}>
+              <Route path="/onboarding" element={<StudentOnboardingPage />} />
             </Route>
 
             {/* Student Portal */}

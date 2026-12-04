@@ -326,7 +326,40 @@ async function runSecuritySuite() {
     });
     assert.strictEqual(switchAttempt.status, 200);
     assert.strictEqual(String(switchAttempt.data.user.classId._id), String(cls12._id));
-    check('BOLA, BFLA, cross-class query isolation, class immutability on login, and XP exploit prevention verified');
+
+    // First-time student onboarding succeeds once and blocks subsequent class changes
+    await User.create({
+      fullName: 'Google First Timer',
+      email: 'google.onboard@test.academy',
+      passwordHash: await User.hashPassword('Onboard#2026!'),
+      role: 'student',
+      needsOnboarding: true,
+      isActive: true,
+      isEmailVerified: true,
+    });
+    const onboardClient = makeClient(BASE);
+    await onboardClient.req('POST', '/auth/login', {
+      email: 'google.onboard@test.academy',
+      password: 'Onboard#2026!',
+    });
+    const ob1 = await onboardClient.req('POST', '/auth/complete-onboarding', {
+      classId: cls1._id.toString(),
+      phone: '+91 9876543210',
+      guardianName: 'Parent One',
+      guardianPhone: '+91 9876500000',
+    });
+    assert.strictEqual(ob1.status, 200);
+    assert.strictEqual(ob1.data.user.needsOnboarding, false);
+    assert.strictEqual(String(ob1.data.user.classId._id), String(cls1._id));
+
+    const obReplay = await onboardClient.req('POST', '/auth/complete-onboarding', {
+      classId: cls12._id.toString(),
+      phone: '+91 9876543210',
+      guardianName: 'Parent One',
+      guardianPhone: '+91 9876500000',
+    });
+    assert.strictEqual(obReplay.status, 403);
+    check('BOLA, BFLA, cross-class isolation, login/onboarding class immutability, and XP exploit prevention verified');
 
     // Unpublished & Upcoming content / Mock Interview expectedPoints isolation
     const unpubLec = await Lecture.create({

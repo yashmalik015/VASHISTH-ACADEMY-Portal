@@ -6,6 +6,18 @@ export function RequireAuth() {
   const { user, loading } = useAuth();
   if (loading) return <LoadingSpinner label="Verifying session..." />;
   if (!user) return <Navigate to="/login" replace />;
+  if (user.role === 'student' && user.needsOnboarding) {
+    return <Navigate to="/onboarding" replace />;
+  }
+  return <Outlet />;
+}
+
+export function RequireOnboarding() {
+  const { user, loading } = useAuth();
+  if (loading) return <LoadingSpinner label="Preparing student onboarding..." />;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role === 'admin') return <Navigate to="/admin" replace />;
+  if (!user.needsOnboarding) return <Navigate to="/student" replace />;
   return <Outlet />;
 }
 
@@ -21,7 +33,8 @@ export function GuestOnly() {
   const { user, loading } = useAuth();
   if (loading) return <LoadingSpinner label="Loading..." />;
   if (user) {
-    return <Navigate to={user.role === 'admin' ? '/admin' : '/student'} replace />;
+    if (user.role === 'admin') return <Navigate to="/admin" replace />;
+    return <Navigate to={user.needsOnboarding ? '/onboarding' : '/student'} replace />;
   }
   return <Outlet />;
 }

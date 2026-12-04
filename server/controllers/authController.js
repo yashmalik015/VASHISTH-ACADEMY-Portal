@@ -407,10 +407,7 @@ exports.googleLogin = asyncHandler(async (req, res) => {
         lastLoginAt: new Date(),
       });
     } else {
-      let targetClass = await resolveTargetClass(classId, classNumber);
-      if (!targetClass) {
-        targetClass = (await ClassModel.findOne({ number: 12 })) || (await ClassModel.findOne().sort({ number: 1 }));
-      }
+      const targetClass = await resolveTargetClass(classId, classNumber);
       const classSubjects = targetClass
         ? await Subject.find({ classId: targetClass._id, isActive: true }).select('_id').lean()
         : [];
@@ -423,6 +420,7 @@ exports.googleLogin = asyncHandler(async (req, res) => {
         avatar: googlePayload.picture || '',
         role: 'student',
         isEmailVerified: true,
+        needsOnboarding: true,
         classId: targetClass ? targetClass._id : null,
         studentId,
         enrolledSubjects: classSubjects.map((s) => s._id),
@@ -943,4 +941,60 @@ exports.disableMfa = asyncHandler(async (req, res) => {
   });
 
   res.json({ success: true, mfaEnabled: false, message: 'Two-factor authentication disabled.' });
+});
+
+exports.completeOnboarding = asyncHandler(async (req, res) => {
+  const { fullName, phone, guardianName, guardianPhone, address = '', classId, classNumber } = req.body;
+  const user = await User.findById(req.user._id);
+  if (!user) throw new ApiError(404, 'User not found.');
+
+  if (user.role !== 'student' || !user.needsOnboarding) {
+    throw new ApiError(403, 'Onboarding is already completed. Contact administration to update your class.');
+  }
+
+  const targetClass = await resolveTargetClass(classId, classNumber);
+  if (!targetClass) {
+    throw new ApiError(400, 'Please select a valid Class (1–12).');
+  }
+
+  const classSubjects = await Subject.find({ classId: targetClass._id, isActive: true })
+    .select('_id')
+    .lean();
+
+  if (fullName && String(fullName).trim().length >= 2) {
+    user.fullName = String(fullName).trim();
+  }
+  user.phone = String(phone).trim();
+  user.classId = targetClass._id;
+  user.enrolledSubjects = classSubjects.map((s) => s._id);
+  user.needsOnboarding = false;
+  await user.save();
+
+  await StudentProfile.findOneAndUpdate(
+    { userId: user._id },
+    {
+      classId: targetClass._id,
+      guardianName: String(guardianName).trim(),
+      guardianPhone: String(guardianPhone).trim(),
+      address: String(address || '').trim().slice(0, 300),
+    },
+    { upsert: true, new: true }
+  );
+
+  await logSecurityEvent({
+    event: 'AUTH_ONBOARDING_COMPLETED',
+    severity: 'info',
+    outcome: 'success',
+    req,
+    actor: user,
+    targetType: 'Class',
+    targetId: targetClass._id,
+  });
+
+  const payload = await buildUserPayload(user);
+  res.json({
+    success: true,
+    message: `Profile saved! Welcome to ${targetClass.name}.`,
+    ...payload,
+  });
 });

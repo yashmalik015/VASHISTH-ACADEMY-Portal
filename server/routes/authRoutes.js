@@ -51,6 +51,22 @@ router.post('/refresh', refreshLimiter, authController.refreshSession);
 router.post('/logout', authController.logout);
 router.post('/logout-all', protect, authController.logoutAll);
 router.get('/me', protect, authController.me);
+router.post(
+  '/complete-onboarding',
+  protect,
+  validateRequest({
+    body: z.object({
+      fullName: z.string().trim().min(2).max(120).optional(),
+      phone: z.string().trim().min(5).max(30),
+      guardianName: z.string().trim().min(2).max(120),
+      guardianPhone: z.string().trim().min(5).max(30),
+      address: z.string().trim().max(300).optional().default(''),
+      classId: z.string().trim().max(40).optional().nullable(),
+      classNumber: z.union([z.number().int().min(1).max(12), z.string().regex(/^\d{1,2}$/)]).optional().nullable(),
+    }),
+  }),
+  authController.completeOnboarding
+);
 router.post('/change-password', protect, validateRequest({ body: changePwdBody }), authController.changePassword);
 router.put('/profile', protect, upload.single('avatar'), authController.updateProfile);
 router.post('/forgot-password', authIpLimiter, authLimiter, validateRequest({ body: forgotPwdBody }), authController.forgotPassword);

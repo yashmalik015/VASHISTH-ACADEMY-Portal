@@ -142,6 +142,12 @@ export function AuthProvider({ children }) {
     return data;
   };
 
+  const completeOnboarding = async (form) => {
+    const { data } = await api.post('/auth/complete-onboarding', form);
+    applyPayload(data);
+    return data.user;
+  };
+
   const decrementUnread = useCallback((count = 1) => {
     setUnreadNotifications((prev) => Math.max(0, prev - count));
   }, []);
@@ -163,6 +169,7 @@ export function AuthProvider({ children }) {
         logout,
         refreshMe,
         changePassword,
+        completeOnboarding,
         decrementUnread,
         clearUnread,
       }}
