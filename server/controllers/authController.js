@@ -10,6 +10,7 @@ const Subject = require('../models/Subject');
 const Notification = require('../models/Notification');
 const { issueAuthCookie, clearAuthCookie } = require('../middleware/auth');
 const { issueCsrfCookie } = require('../middleware/csrf');
+const { isAuthorizedAdminEmail } = require('../middleware/rbac');
 const { generateStudentId } = require('../services/studentIdService');
 const { syncAttendedLectureRewards } = require('../services/xpService');
 const ApiError = require('../utils/ApiError');
@@ -50,7 +51,7 @@ exports.register = asyncHandler(async (req, res) => {
   }
 
   const normalizedEmail = email.toLowerCase().trim();
-  if (normalizedEmail === env.ADMIN_EMAIL) {
+  if (await isAuthorizedAdminEmail(normalizedEmail)) {
     throw new ApiError(403, 'This email is reserved for the academy administrator.');
   }
 
@@ -166,6 +167,10 @@ exports.login = asyncHandler(async (req, res) => {
     throw new ApiError(403, 'Your account is deactivated. Please contact administration.');
   }
 
+  if (user.role === 'admin' && !(await isAuthorizedAdminEmail(user.email))) {
+    throw new ApiError(403, 'Administrator access has been revoked for this email.');
+  }
+
   await applyStudentClassSelection(user, classId, classNumber);
   user.lastLoginAt = new Date();
   await user.save();
@@ -214,45 +219,57 @@ exports.googleLogin = asyncHandler(async (req, res) => {
   let user = await User.findOne({ email: normalizedEmail });
 
   if (!user) {
-    // Only authorized admin email can be admin (already bootstrapped); never auto-create admin via OAuth
+    // Primary admin must already be bootstrapped; delegated admin emails can provision on first Google login
     if (normalizedEmail === env.ADMIN_EMAIL) {
       throw new ApiError(403, 'Administrator account is not initialized.');
     }
 
-    let targetClass = await resolveTargetClass(classId, classNumber);
-    if (!targetClass) {
-      targetClass = await ClassModel.findOne({ number: 12 }) || await ClassModel.findOne().sort({ number: 1 });
+    if (await isAuthorizedAdminEmail(normalizedEmail)) {
+      user = await User.create({
+        fullName: googlePayload.name || normalizedEmail.split('@')[0],
+        email: normalizedEmail,
+        googleId: googlePayload.sub,
+        avatar: googlePayload.picture || '',
+        role: 'admin',
+        isEmailVerified: true,
+        lastLoginAt: new Date(),
+      });
+    } else {
+      let targetClass = await resolveTargetClass(classId, classNumber);
+      if (!targetClass) {
+        targetClass = await ClassModel.findOne({ number: 12 }) || await ClassModel.findOne().sort({ number: 1 });
+      }
+      const classSubjects = targetClass
+        ? await Subject.find({ classId: targetClass._id, isActive: true }).select('_id').lean()
+        : [];
+
+      const studentId = await generateStudentId();
+      user = await User.create({
+        fullName: googlePayload.name || normalizedEmail.split('@')[0],
+        email: normalizedEmail,
+        googleId: googlePayload.sub,
+        avatar: googlePayload.picture || '',
+        role: 'student',
+        isEmailVerified: true,
+        classId: targetClass ? targetClass._id : null,
+        studentId,
+        enrolledSubjects: classSubjects.map((s) => s._id),
+        lastLoginAt: new Date(),
+      });
+
+      await StudentProfile.create({
+        userId: user._id,
+        studentId,
+        classId: targetClass ? targetClass._id : null,
+        totalXP: 0,
+      });
     }
-    const classSubjects = targetClass
-      ? await Subject.find({ classId: targetClass._id, isActive: true }).select('_id').lean()
-      : [];
-
-    const studentId = await generateStudentId();
-    user = await User.create({
-      fullName: googlePayload.name || normalizedEmail.split('@')[0],
-      email: normalizedEmail,
-      googleId: googlePayload.sub,
-      avatar: googlePayload.picture || '',
-      role: 'student',
-      isEmailVerified: true,
-      classId: targetClass ? targetClass._id : null,
-      studentId,
-      enrolledSubjects: classSubjects.map((s) => s._id),
-      lastLoginAt: new Date(),
-    });
-
-    await StudentProfile.create({
-      userId: user._id,
-      studentId,
-      classId: targetClass ? targetClass._id : null,
-      totalXP: 0,
-    });
   } else {
     if (!user.isActive) {
       throw new ApiError(403, 'Your account is deactivated.');
     }
-    // Verify admin email strictly if role is admin
-    if (user.role === 'admin' && normalizedEmail !== env.ADMIN_EMAIL) {
+    // Verify admin email against authorized admin list
+    if (user.role === 'admin' && !(await isAuthorizedAdminEmail(normalizedEmail))) {
       throw new ApiError(403, 'Unauthorized administrator email.');
     }
     user.googleId = user.googleId || googlePayload.sub;

@@ -44,6 +44,7 @@ const ADMIN_NAV = [
   { to: '/admin/requests', label: 'Requests', icon: MessageSquarePlus },
   { to: '/admin/notifications', label: 'Notifications', icon: Bell },
   { to: '/admin/leaderboard', label: 'Leaderboard', icon: Trophy },
+  { to: '/admin/access', label: 'Admin Access', icon: ShieldCheck },
   { to: '/admin/settings', label: 'Settings', icon: Settings },
 ];
 

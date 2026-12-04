@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Download, Plus, Trash2, Upload } from 'lucide-react';
+import { CheckCircle2, Download, Plus, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import DataTable from '../components/ui/DataTable';
 import Modal from '../components/ui/Modal';
@@ -1463,6 +1464,225 @@ export function AdminSettingsPage() {
         </label>
         <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#3F22D3] text-white text-xs font-bold">Save Settings</button>
       </form>
+    </div>
+  );
+}
+
+// 7. ADMIN ACCESS CONTROL (EMAIL ALLOWLIST & DELEGATION)
+export function AdminAccessPage() {
+  const { user } = useAuth();
+  const toast = useToast();
+  const [admins, setAdmins] = useState([]);
+  const [primaryEmail, setPrimaryEmail] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [form, setForm] = useState({ email: '', fullName: '', password: '' });
+
+  const loadAdmins = async () => {
+    setLoading(true);
+    try {
+      const { data } = await api.get('/admin/access');
+      setAdmins(data.admins || []);
+      setPrimaryEmail(data.primaryAdminEmail || '');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to load admin access list');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAdmins();
+  }, []);
+
+  const handleGrant = async (e) => {
+    e.preventDefault();
+    const email = form.email.trim().toLowerCase();
+    if (!email) return;
+    if (form.password && form.password.length < 8) {
+      toast.error('Initial password must be at least 8 characters');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const payload = { email };
+      if (form.fullName.trim()) payload.fullName = form.fullName.trim();
+      if (form.password) payload.password = form.password;
+      const { data } = await api.post('/admin/access', payload);
+      toast.success(data.message || `Admin access granted to ${email}`);
+      setForm({ email: '', fullName: '', password: '' });
+      loadAdmins();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to grant admin access');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRevoke = async (email) => {
+    if (!window.confirm(`Revoke administrator access for ${email}?`)) return;
+    try {
+      const { data } = await api.delete('/admin/access', { data: { email } });
+      toast.success(data.message || `Revoked admin access for ${email}`);
+      loadAdmins();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to revoke admin access');
+    }
+  };
+
+  const currentUserEmail = user?.email?.toLowerCase().trim() || '';
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold text-slate-900">Admin Access</h1>
+          <p className="text-sm text-slate-500">
+            Authorize specific email addresses to access the Administrator Console.
+          </p>
+        </div>
+        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-50 text-[#3F22D3] text-xs font-bold">
+          <ShieldCheck className="w-4 h-4" />
+          Primary Owner: {primaryEmail || currentUserEmail}
+        </div>
+      </div>
+
+      <form onSubmit={handleGrant} className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+        <div>
+          <h2 className="text-sm font-bold text-slate-900">Grant Admin Access</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Promotes an existing portal user or authorizes a new email. Set an initial password if they will sign in with email & password, or leave password blank for Google Sign-In.
+          </p>
+        </div>
+
+        <div className="grid md:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Admin Email *</label>
+            <input
+              type="email"
+              required
+              placeholder="colleague@vashisth.edu"
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Full Name (Optional)</label>
+            <input
+              type="text"
+              placeholder="Academic Coordinator"
+              value={form.fullName}
+              onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+              className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Initial Password (Optional, 8+ chars)</label>
+            <input
+              type="password"
+              placeholder="Leave blank for Google / existing user"
+              value={form.password}
+              onChange={(e) => setForm({ ...form, password: e.target.value })}
+              className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#3F22D3] text-white text-xs font-bold hover:bg-[#3118b3] disabled:opacity-60"
+          >
+            <Plus className="w-4 h-4" />
+            {submitting ? 'Granting...' : 'Grant Admin Access'}
+          </button>
+        </div>
+      </form>
+
+      {loading ? (
+        <LoadingSpinner />
+      ) : (
+        <DataTable
+          searchPlaceholder="Search authorized admin emails..."
+          searchKeys={['email', 'fullName']}
+          rows={admins}
+          columns={[
+            {
+              key: 'email',
+              label: 'Email Address',
+              render: (r) => (
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-slate-900">{r.email}</span>
+                  {r.isPrimary && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-100 text-[#3F22D3]">
+                      Primary Owner
+                    </span>
+                  )}
+                  {r.email === currentUserEmail && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">
+                      You
+                    </span>
+                  )}
+                </div>
+              ),
+            },
+            {
+              key: 'fullName',
+              label: 'Name',
+              render: (r) => <span className="text-slate-700">{r.fullName || '—'}</span>,
+            },
+            {
+              key: 'hasAccount',
+              label: 'Account Status',
+              render: (r) =>
+                r.hasAccount ? (
+                  <StatusBadge status={r.isActive ? 'active' : 'inactive'} />
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700">
+                    Authorized (Pending First Login)
+                  </span>
+                ),
+            },
+            {
+              key: 'lastLoginAt',
+              label: 'Last Sign-In',
+              render: (r) => (
+                <span className="text-xs text-slate-500">
+                  {r.lastLoginAt ? new Date(r.lastLoginAt).toLocaleString() : 'Never'}
+                </span>
+              ),
+            },
+            {
+              key: 'actions',
+              label: 'Actions',
+              render: (r) => {
+                const blocked = r.isPrimary || r.email === currentUserEmail;
+                return (
+                  <button
+                    type="button"
+                    disabled={blocked}
+                    onClick={() => handleRevoke(r.email)}
+                    title={
+                      r.isPrimary
+                        ? 'Primary administrator cannot be removed'
+                        : r.email === currentUserEmail
+                          ? 'Cannot revoke your own active session'
+                          : 'Revoke admin access'
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-30 disabled:cursor-not-allowed"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Revoke
+                  </button>
+                );
+              },
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }

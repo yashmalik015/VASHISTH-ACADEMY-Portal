@@ -47,6 +47,7 @@ const academySettingSchema = new mongoose.Schema(
       emailOnScorecardPublish: { type: Boolean, default: true },
       socketRealtimeEnabled: { type: Boolean, default: true },
     },
+    adminEmails: [{ type: String, lowercase: true, trim: true }],
   },
   { timestamps: true }
 );

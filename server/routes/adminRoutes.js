@@ -118,4 +118,8 @@ router.get('/leaderboard', studentController.getLeaderboard);
 router.get('/settings', adminCore.getSettings);
 router.put('/settings', upload.single('logo'), adminCore.updateSettings);
 
+router.get('/access', adminCore.getAdminAccessList);
+router.post('/access', adminCore.grantAdminAccess);
+router.delete('/access', adminCore.revokeAdminAccess);
+
 module.exports = router;

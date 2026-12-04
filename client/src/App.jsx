@@ -54,6 +54,7 @@ import {
   AdminQuizzesPage,
 } from './admin/AdminContentPages';
 import {
+  AdminAccessPage,
   AdminAnnouncementsPage,
   AdminAttendancePage,
   AdminCalendarPage,
@@ -127,6 +128,7 @@ export default function App() {
                 <Route path="requests" element={<AdminRequestsPage />} />
                 <Route path="notifications" element={<AdminAnnouncementsPage />} />
                 <Route path="leaderboard" element={<LeaderboardPage />} />
+                <Route path="access" element={<AdminAccessPage />} />
                 <Route path="settings" element={<AdminSettingsPage />} />
               </Route>
             </Route>

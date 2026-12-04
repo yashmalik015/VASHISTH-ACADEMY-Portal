@@ -1,6 +1,17 @@
 const env = require('../config/env');
 const ApiError = require('../utils/ApiError');
 const Subject = require('../models/Subject');
+const AcademySetting = require('../models/AcademySetting');
+
+async function isAuthorizedAdminEmail(email) {
+  const normalized = String(email || '').toLowerCase().trim();
+  if (!normalized) return false;
+  if (normalized === env.ADMIN_EMAIL) return true;
+
+  const settings = await AcademySetting.findOne({ key: 'global' }).select('adminEmails').lean();
+  const list = Array.isArray(settings?.adminEmails) ? settings.adminEmails : [];
+  return list.some((item) => String(item || '').toLowerCase().trim() === normalized);
+}
 
 function requireRole(...roles) {
   return (req, res, next) => {
@@ -14,19 +25,23 @@ function requireRole(...roles) {
   };
 }
 
-function requireAdmin(req, res, next) {
-  if (!req.user) {
-    return next(new ApiError(401, 'Authentication required.'));
+async function requireAdmin(req, res, next) {
+  try {
+    if (!req.user) {
+      return next(new ApiError(401, 'Authentication required.'));
+    }
+    if (req.user.role !== 'admin' || !(await isAuthorizedAdminEmail(req.user.email))) {
+      return next(new ApiError(403, 'Administrator access denied.'));
+    }
+    next();
+  } catch (err) {
+    next(err);
   }
-  if (req.user.role !== 'admin' || req.user.email.toLowerCase() !== env.ADMIN_EMAIL) {
-    return next(new ApiError(403, 'Administrator access denied.'));
-  }
-  next();
 }
 
 async function verifySubjectAccess(user, subjectId) {
   if (!user) return false;
-  if (user.role === 'admin' && user.email.toLowerCase() === env.ADMIN_EMAIL) return true;
+  if (user.role === 'admin' && (await isAuthorizedAdminEmail(user.email))) return true;
   if (user.role === 'teacher') return true;
 
   const isEnrolled = user.enrolledSubjects?.some((id) => id.toString() === subjectId.toString());
@@ -46,4 +61,5 @@ module.exports = {
   requireRole,
   requireAdmin,
   verifySubjectAccess,
+  isAuthorizedAdminEmail,
 };

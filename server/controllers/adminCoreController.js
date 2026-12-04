@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const env = require('../config/env');
 const ClassModel = require('../models/Class');
 const Subject = require('../models/Subject');
 const Course = require('../models/Course');
@@ -1090,6 +1091,7 @@ exports.getSettings = asyncHandler(async (_req, res) => {
 
 exports.updateSettings = asyncHandler(async (req, res) => {
   const updates = { ...req.body };
+  delete updates.adminEmails;
   if (req.file) {
     const up = await uploadAsset(req.file, 'vashisth-academy/branding');
     if (up) updates.logoUrl = up.url;
@@ -1102,4 +1104,146 @@ exports.updateSettings = asyncHandler(async (req, res) => {
   );
 
   res.json({ success: true, settings });
+});
+
+exports.getAdminAccessList = asyncHandler(async (_req, res) => {
+  let settings = await AcademySetting.findOne({ key: 'global' }).lean();
+  if (!settings) {
+    settings = await AcademySetting.create({
+      key: 'global',
+      gradingScale: DEFAULT_GRADING_SCALE,
+    });
+  }
+
+  const delegated = Array.isArray(settings.adminEmails) ? settings.adminEmails : [];
+  const allEmails = Array.from(
+    new Set(
+      [env.ADMIN_EMAIL, ...delegated]
+        .map((e) => String(e || '').toLowerCase().trim())
+        .filter(Boolean)
+    )
+  );
+
+  const users = await User.find({ email: { $in: allEmails } })
+    .select('fullName email role isActive lastLoginAt createdAt')
+    .lean();
+  const userByEmail = new Map(users.map((u) => [u.email.toLowerCase(), u]));
+
+  const admins = allEmails.map((email) => {
+    const u = userByEmail.get(email);
+    return {
+      email,
+      fullName: u?.fullName || (email === env.ADMIN_EMAIL ? 'Primary Administrator' : ''),
+      isPrimary: email === env.ADMIN_EMAIL,
+      hasAccount: Boolean(u),
+      role: u?.role || null,
+      isActive: u ? u.isActive : true,
+      lastLoginAt: u?.lastLoginAt || null,
+      createdAt: u?.createdAt || null,
+    };
+  });
+
+  res.json({
+    success: true,
+    primaryAdminEmail: env.ADMIN_EMAIL,
+    admins,
+  });
+});
+
+exports.grantAdminAccess = asyncHandler(async (req, res) => {
+  const { email, fullName, password } = req.body;
+  const normalizedEmail = String(email || '').toLowerCase().trim();
+
+  if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    throw new ApiError(400, 'Please enter a valid email address.');
+  }
+  if (password && String(password).length < 8) {
+    throw new ApiError(400, 'Password must be at least 8 characters long.');
+  }
+
+  let settings = await AcademySetting.findOne({ key: 'global' });
+  if (!settings) {
+    settings = await AcademySetting.create({
+      key: 'global',
+      gradingScale: DEFAULT_GRADING_SCALE,
+      adminEmails: [],
+    });
+  }
+
+  if (normalizedEmail !== env.ADMIN_EMAIL) {
+    const existingList = (settings.adminEmails || []).map((e) => e.toLowerCase().trim());
+    if (!existingList.includes(normalizedEmail)) {
+      settings.adminEmails.push(normalizedEmail);
+      await settings.save();
+    }
+  }
+
+  let user = await User.findOne({ email: normalizedEmail }).select('+passwordHash');
+  if (user) {
+    if (normalizedEmail !== env.ADMIN_EMAIL && user.role !== 'admin') {
+      user.role = 'admin';
+    }
+    user.isActive = true;
+    user.isEmailVerified = true;
+    if (fullName && fullName.trim().length >= 2) {
+      user.fullName = fullName.trim();
+    }
+    if (password) {
+      user.passwordHash = await User.hashPassword(String(password));
+      user.mustChangePassword = false;
+    }
+    await user.save();
+  } else if (password) {
+    const derivedName =
+      fullName && fullName.trim().length >= 2
+        ? fullName.trim()
+        : normalizedEmail.split('@')[0].slice(0, 60);
+    user = await User.create({
+      fullName: derivedName.length >= 2 ? derivedName : 'Academy Admin',
+      email: normalizedEmail,
+      passwordHash: await User.hashPassword(String(password)),
+      role: 'admin',
+      isActive: true,
+      isEmailVerified: true,
+      mustChangePassword: true,
+    });
+  }
+
+  res.status(201).json({
+    success: true,
+    message: user
+      ? `Admin access granted to ${normalizedEmail}.`
+      : `${normalizedEmail} is authorized for admin access (can sign in via Google OAuth or once an admin password is set).`,
+  });
+});
+
+exports.revokeAdminAccess = asyncHandler(async (req, res) => {
+  const rawEmail = req.body?.email || req.query?.email || '';
+  const normalizedEmail = String(rawEmail).toLowerCase().trim();
+
+  if (!normalizedEmail) {
+    throw new ApiError(400, 'Email address is required.');
+  }
+  if (normalizedEmail === env.ADMIN_EMAIL) {
+    throw new ApiError(403, 'Primary academy administrator access cannot be revoked.');
+  }
+  if (req.user?.email?.toLowerCase().trim() === normalizedEmail) {
+    throw new ApiError(400, 'You cannot revoke your own active administrator access.');
+  }
+
+  await AcademySetting.findOneAndUpdate(
+    { key: 'global' },
+    { $pull: { adminEmails: normalizedEmail } }
+  );
+
+  const user = await User.findOne({ email: normalizedEmail });
+  if (user && user.role === 'admin') {
+    user.role = 'student';
+    await user.save();
+  }
+
+  res.json({
+    success: true,
+    message: `Admin access revoked for ${normalizedEmail}.`,
+  });
 });
