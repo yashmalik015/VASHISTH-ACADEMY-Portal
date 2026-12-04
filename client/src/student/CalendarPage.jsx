@@ -11,7 +11,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import api from '../services/api';
+import api, { isSafeUrl, resolveAssetUrl } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { LoadingSpinner } from '../components/ui/StatusBadge';
 
@@ -518,11 +518,11 @@ export default function CalendarPage() {
 
                 {/* Action Buttons matching reference */}
                 <div className="space-y-2 pt-1">
-                  {activeEvent.meetingUrl ? (
+                  {isSafeUrl(activeEvent.meetingUrl) ? (
                     <a
                       href={activeEvent.meetingUrl}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noreferrer noopener"
                       className="w-full py-2.5 px-4 rounded-xl bg-[#0266FF] hover:bg-[#0052CC] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
                     >
                       <Video className="w-4 h-4" />
@@ -540,11 +540,11 @@ export default function CalendarPage() {
                   ) : null}
 
                   {notesTarget ? (
-                    activeEvent.notesUrl ? (
+                    resolveAssetUrl(activeEvent.notesUrl) ? (
                       <a
-                        href={activeEvent.notesUrl}
+                        href={resolveAssetUrl(activeEvent.notesUrl)}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noreferrer noopener"
                         className="w-full py-2.5 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
                       >
                         <FileText className="w-4 h-4 text-slate-400" />

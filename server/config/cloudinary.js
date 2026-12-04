@@ -2,6 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const { v2: cloudinary } = require('cloudinary');
 const env = require('./env');
+const ApiError = require('../utils/ApiError');
+const { matchesMagicBytes } = require('../middleware/upload');
 
 const isCloudinaryConfigured = Boolean(
   env.CLOUDINARY_CLOUD_NAME && env.CLOUDINARY_API_KEY && env.CLOUDINARY_API_SECRET
@@ -19,6 +21,15 @@ if (isCloudinaryConfigured) {
 async function uploadAsset(file, folder = 'vashisth-academy') {
   if (!file) return null;
 
+  if (file.path && !matchesMagicBytes(file.path, file.mimetype)) {
+    try {
+      if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+    } catch {
+      // ignore
+    }
+    throw new ApiError(400, 'Uploaded file content does not match its declared file type.');
+  }
+
   if (isCloudinaryConfigured) {
     const resourceType = file.mimetype.startsWith('video/')
       ? 'video'
@@ -33,7 +44,6 @@ async function uploadAsset(file, folder = 'vashisth-academy') {
       unique_filename: true,
     });
 
-    // Clean up temp disk file after uploading to Cloudinary
     if (fs.existsSync(file.path)) {
       fs.unlinkSync(file.path);
     }
@@ -48,7 +58,6 @@ async function uploadAsset(file, folder = 'vashisth-academy') {
     };
   }
 
-  // Development fallback: file already saved safely in server/uploads/ by Multer
   const filename = path.basename(file.path);
   return {
     url: `/uploads/${filename}`,

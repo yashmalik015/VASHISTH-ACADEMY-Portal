@@ -46,34 +46,30 @@ export function LoginPage() {
   const toast = useToast();
   const navigate = useNavigate();
 
-  const [classes, setClasses] = useState(FALLBACK_CLASSES);
-  const [selectedClass, setSelectedClass] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPwd, setShowPwd] = useState(false);
+  const [mfaStep, setMfaStep] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    api
-      .get('/public/classes')
-      .then(({ data }) => {
-        const list = data.classes || [];
-        if (list.length > 0) setClasses(list);
-      })
-      .catch(() => {});
-  }, []);
 
   const handleLogin = async (e) => {
     e.preventDefault();
     setError('');
     setSubmitting(true);
     try {
-      const loggedUser = await login(email, password, selectedClass || null);
+      const mfa = mfaStep && totpCode.trim() ? { totpCode: totpCode.trim() } : undefined;
+      const loggedUser = await login(email, password, mfa);
       toast.success(`Welcome back, ${loggedUser.fullName}!`);
       navigate(loggedUser.role === 'admin' ? '/admin' : '/student');
     } catch (err) {
-      setError(err.friendlyMessage);
+      if (err.response?.data?.mfaRequired) {
+        setMfaStep(true);
+        setError('Enter the 6-digit authenticator code (or recovery code) to continue.');
+      } else {
+        setError(err.friendlyMessage);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -82,7 +78,7 @@ export function LoginPage() {
   const handleGoogle = async (credential) => {
     setError('');
     try {
-      const loggedUser = await googleLogin(credential, selectedClass || null);
+      const loggedUser = await googleLogin(credential);
       toast.success(`Signed in as ${loggedUser.fullName}`);
       navigate(loggedUser.role === 'admin' ? '/admin' : '/student');
     } catch (err) {
@@ -106,7 +102,7 @@ export function LoginPage() {
             </div>
           </div>
 
-          <GoogleSignInButton onCredential={handleGoogle} classId={selectedClass || null} />
+          <GoogleSignInButton onCredential={handleGoogle} />
 
           <div className="relative flex items-center">
             <div className="flex-grow border-t border-slate-200" />
@@ -132,26 +128,6 @@ export function LoginPage() {
                 placeholder="you@example.com"
                 className="w-full px-3.5 py-3 rounded-xl border border-slate-300 text-base sm:text-sm min-h-[48px]"
               />
-            </div>
-
-            <div>
-              <label htmlFor="login-class" className="block text-sm font-semibold text-slate-700 mb-1">
-                Class (1–12) <span className="text-xs font-normal text-slate-400">(Students)</span>
-              </label>
-              <select
-                id="login-class"
-                name="classId"
-                value={selectedClass}
-                onChange={(e) => setSelectedClass(e.target.value)}
-                className="w-full px-3.5 py-3 rounded-xl border border-slate-300 text-base sm:text-sm min-h-[48px] bg-white"
-              >
-                <option value="">Use my registered class (Select to switch Class 1–12)</option>
-                {classes.map((c) => (
-                  <option key={c._id} value={c._id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
             </div>
 
             <div>
@@ -181,6 +157,26 @@ export function LoginPage() {
                 className="w-full px-3.5 py-3 rounded-xl border border-slate-300 text-base sm:text-sm min-h-[48px]"
               />
             </div>
+
+            {mfaStep && (
+              <div>
+                <label htmlFor="login-totp" className="block text-sm font-semibold text-slate-700 mb-1">
+                  Two-Factor Authenticator Code
+                </label>
+                <input
+                  id="login-totp"
+                  name="totpCode"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  required
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  placeholder="6-digit code"
+                  className="w-full px-3.5 py-3 rounded-xl border border-indigo-300 bg-indigo-50/40 text-base sm:text-sm min-h-[48px] tracking-widest font-mono"
+                />
+              </div>
+            )}
 
             {error && (
               <div role="alert" className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-semibold text-rose-700">
@@ -240,6 +236,8 @@ export function RegisterPage() {
     classId: preselectedClassId || '',
   });
   const [showPwd, setShowPwd] = useState(false);
+  const [mfaStep, setMfaStep] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -452,8 +450,28 @@ export function RegisterPage() {
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base sm:text-sm min-h-[48px]"
               />
-              <p className="text-[11px] text-slate-500 mt-1">At least 8 characters.</p>
+              <p className="text-[11px] text-slate-500 mt-1">At least 8 characters including letters and numbers.</p>
             </div>
+
+            {mfaStep && (
+              <div>
+                <label htmlFor="login-totp" className="block text-sm font-semibold text-slate-700 mb-1">
+                  Two-Factor Authenticator Code
+                </label>
+                <input
+                  id="login-totp"
+                  name="totpCode"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  required
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  placeholder="6-digit code"
+                  className="w-full px-3.5 py-3 rounded-xl border border-indigo-300 bg-indigo-50/40 text-base sm:text-sm min-h-[48px] tracking-widest font-mono"
+                />
+              </div>
+            )}
 
             {error && (
               <div role="alert" className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-semibold text-rose-700">
@@ -551,10 +569,16 @@ export function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const toast = useToast();
-  const token = searchParams.get('token') || '';
+  const [token] = useState(() => searchParams.get('token') || '');
   const [newPassword, setNewPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (searchParams.get('token')) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, [searchParams]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -604,10 +628,13 @@ export function ResetPasswordPage() {
 
 export function VerifyEmailPage() {
   const [searchParams] = useSearchParams();
-  const token = searchParams.get('token') || '';
+  const [token] = useState(() => searchParams.get('token') || '');
   const [status, setStatus] = useState('verifying');
 
   useEffect(() => {
+    if (searchParams.get('token')) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
     if (!token) {
       setStatus('invalid');
       return;
@@ -616,7 +643,7 @@ export function VerifyEmailPage() {
       .get(`/auth/verify-email?token=${encodeURIComponent(token)}`)
       .then(() => setStatus('verified'))
       .catch(() => setStatus('invalid'));
-  }, [token]);
+  }, [token, searchParams]);
 
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4">

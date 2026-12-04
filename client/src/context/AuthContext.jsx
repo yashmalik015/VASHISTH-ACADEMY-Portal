@@ -95,15 +95,10 @@ export function AuthProvider({ children }) {
     };
   }, [user?._id, refreshMe]);
 
-  const login = async (email, password, classSelection = null) => {
+  const login = async (email, password, mfa = {}) => {
     const payload = { email, password };
-    if (classSelection) {
-      if (/^[0-9a-fA-F]{24}$/.test(String(classSelection))) {
-        payload.classId = classSelection;
-      } else if (/^\d+$/.test(String(classSelection))) {
-        payload.classNumber = Number(classSelection);
-      }
-    }
+    if (mfa?.totpCode) payload.totpCode = mfa.totpCode;
+    if (mfa?.recoveryCode) payload.recoveryCode = mfa.recoveryCode;
     const { data } = await api.post('/auth/login', payload);
     applyPayload(data);
     return data.user;
@@ -134,6 +129,7 @@ export function AuthProvider({ children }) {
       await api.post('/auth/logout');
     } finally {
       setAuthToken('');
+      setCsrfToken('');
       setUser(null);
       setProfile(null);
       setUnreadNotifications(0);

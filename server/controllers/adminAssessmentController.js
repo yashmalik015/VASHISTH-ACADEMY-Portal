@@ -15,6 +15,8 @@ const User = require('../models/User');
 const { uploadAsset } = require('../config/cloudinary');
 const { calculateScorecardMetrics } = require('../services/scorecardService');
 const { createNotification, notifyClassOrAll } = require('../services/notificationService');
+const { logSecurityEvent } = require('../services/auditService');
+const { pickAllowedFields, csvEscapeCell } = require('../utils/sanitize');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 
@@ -114,7 +116,14 @@ exports.createAssignment = asyncHandler(async (req, res) => {
     isPublished: isPublished !== 'false' && isPublished !== false,
   });
 
-  const parsedQuestions = typeof questions === 'string' ? JSON.parse(questions) : questions;
+  let parsedQuestions = [];
+  if (questions) {
+    try {
+      parsedQuestions = typeof questions === 'string' ? JSON.parse(questions) : questions;
+    } catch {
+      throw new ApiError(400, 'Invalid questions JSON format.');
+    }
+  }
   if (Array.isArray(parsedQuestions) && parsedQuestions.length > 0) {
     await AssignmentQuestion.insertMany(
       parsedQuestions.map((q, idx) => ({
@@ -146,7 +155,25 @@ exports.createAssignment = asyncHandler(async (req, res) => {
 });
 
 exports.updateAssignment = asyncHandler(async (req, res) => {
-  const assignment = await Assignment.findByIdAndUpdate(req.params.id, req.body, { new: true });
+  const updates = pickAllowedFields(req.body, [
+    'title',
+    'description',
+    'instructions',
+    'subjectId',
+    'classId',
+    'moduleId',
+    'type',
+    'difficulty',
+    'totalMarks',
+    'xpReward',
+    'deadline',
+    'allowFileUpload',
+    'allowTextResponse',
+    'allowCodeSubmission',
+    'topics',
+    'isPublished',
+  ]);
+  const assignment = await Assignment.findByIdAndUpdate(req.params.id, updates, { new: true, runValidators: true });
   if (!assignment) throw new ApiError(404, 'Assignment not found.');
   res.json({ success: true, assignment });
 });
@@ -315,7 +342,22 @@ exports.createQuiz = asyncHandler(async (req, res) => {
 });
 
 exports.updateQuiz = asyncHandler(async (req, res) => {
-  const quiz = await Quiz.findByIdAndUpdate(req.params.id, req.body, { new: true });
+  const updates = pickAllowedFields(req.body, [
+    'title',
+    'description',
+    'subjectId',
+    'classId',
+    'mode',
+    'topic',
+    'durationMinutes',
+    'totalMarks',
+    'negativeMarking',
+    'xpReward',
+    'startDate',
+    'endDate',
+    'isPublished',
+  ]);
+  const quiz = await Quiz.findByIdAndUpdate(req.params.id, updates, { new: true, runValidators: true });
   if (!quiz) throw new ApiError(404, 'Quiz not found.');
   res.json({ success: true, quiz });
 });
@@ -628,6 +670,16 @@ exports.bulkSaveScorecardComponent = asyncHandler(async (req, res) => {
     }
   }
 
+  await logSecurityEvent({
+    event: 'ADMIN_SCORECARD_UPDATED',
+    severity: 'medium',
+    outcome: 'success',
+    req,
+    targetType: 'Subject',
+    targetId: subjectId,
+    details: { componentName: cleanName, updatedCount },
+  });
+
   res.json({
     success: true,
     message: `Saved scorecard marks for ${updatedCount} student(s).`,
@@ -708,6 +760,16 @@ exports.upsertStudentScorecard = asyncHandler(async (req, res) => {
     });
   }
 
+  await logSecurityEvent({
+    event: 'ADMIN_SCORECARD_PUBLISHED',
+    severity: 'medium',
+    outcome: 'success',
+    req,
+    targetType: 'Scorecard',
+    targetId: scorecard._id,
+    details: { isPublished: scorecard.isPublished },
+  });
+
   res.json({ success: true, scorecard });
 });
 
@@ -729,6 +791,16 @@ exports.publishScorecard = asyncHandler(async (req, res) => {
       link: '/student/scorecard',
     });
   }
+
+  await logSecurityEvent({
+    event: 'ADMIN_SCORECARD_PUBLISHED',
+    severity: 'medium',
+    outcome: 'success',
+    req,
+    targetType: 'Scorecard',
+    targetId: scorecard._id,
+    details: { isPublished: scorecard.isPublished },
+  });
 
   res.json({ success: true, scorecard });
 });
@@ -816,22 +888,31 @@ exports.exportScorecardsCSV = asyncHandler(async (req, res) => {
     for (const c of sc.components || []) {
       rows.push(
         [
-          sc.studentId?.studentId || '',
-          `"${sc.studentId?.fullName || ''}"`,
-          `"${sc.subjectId?.name || ''}"`,
-          `"${c.name}"`,
-          c.marksObtained ?? '-',
-          c.totalMarks,
-          c.currentWeightage,
-          sc.weightedPercentage ?? 'NA',
-          sc.grade || '-',
-          sc.isPublished ? 'Published' : 'Provisional',
+          csvEscapeCell(sc.studentId?.studentId || ''),
+          csvEscapeCell(sc.studentId?.fullName || ''),
+          csvEscapeCell(sc.subjectId?.name || ''),
+          csvEscapeCell(c.name || ''),
+          csvEscapeCell(c.marksObtained ?? '-'),
+          csvEscapeCell(c.totalMarks),
+          csvEscapeCell(c.currentWeightage),
+          csvEscapeCell(sc.weightedPercentage ?? 'NA'),
+          csvEscapeCell(sc.grade || '-'),
+          csvEscapeCell(sc.isPublished ? 'Published' : 'Provisional'),
         ].join(',')
       );
     }
   }
 
-  res.setHeader('Content-Type', 'text/csv');
+  await logSecurityEvent({
+    event: 'ADMIN_SCORECARD_EXPORTED',
+    severity: 'medium',
+    outcome: 'success',
+    req,
+    details: { count: scorecards.length },
+  });
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Disposition', 'attachment; filename="vashisth-scorecards.csv"');
   res.send(rows.join('\n'));
 });

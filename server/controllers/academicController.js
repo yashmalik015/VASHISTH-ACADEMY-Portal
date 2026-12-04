@@ -16,6 +16,7 @@ const User = require('../models/User');
 const { uploadAsset } = require('../config/cloudinary');
 const { verifySubjectAccess } = require('../middleware/rbac');
 const { awardXP, syncAttendedLectureRewards } = require('../services/xpService');
+const { isValidObjectId } = require('../utils/sanitize');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 
@@ -27,13 +28,16 @@ exports.getLectures = asyncHandler(async (req, res) => {
   const subjectIds = (req.user.enrolledSubjects || []).map((id) => new mongoose.Types.ObjectId(id));
   const filter = { isPublished: true };
 
-  if (req.user.role === 'student') {
-    filter.subjectId = req.query.subjectId ? req.query.subjectId : { $in: subjectIds };
-    if (req.query.subjectId && !(await verifySubjectAccess(req.user, req.query.subjectId))) {
+  if (req.query.subjectId) {
+    if (!isValidObjectId(String(req.query.subjectId))) {
+      throw new ApiError(400, 'Invalid subjectId parameter.');
+    }
+    if (req.user.role === 'student' && !(await verifySubjectAccess(req.user, req.query.subjectId))) {
       throw new ApiError(403, 'Access denied to this subject.');
     }
-  } else if (req.query.subjectId) {
     filter.subjectId = req.query.subjectId;
+  } else if (req.user.role === 'student') {
+    filter.subjectId = { $in: subjectIds };
   }
 
   const [lectures, progresses, bookmarks] = await Promise.all([
@@ -69,7 +73,9 @@ exports.getLectureById = asyncHandler(async (req, res) => {
     .populate('subjectId', 'name code teacherName color')
     .populate('moduleId', 'title')
     .lean();
-  if (!lecture) throw new ApiError(404, 'Lecture not found.');
+  if (!lecture || (req.user.role === 'student' && !lecture.isPublished)) {
+    throw new ApiError(404, 'Lecture not found.');
+  }
 
   const hasAccess = await verifySubjectAccess(req.user, lecture.subjectId._id);
   if (!hasAccess) throw new ApiError(403, 'Access denied to this lecture.');
@@ -106,7 +112,9 @@ exports.getLectureById = asyncHandler(async (req, res) => {
 exports.updateLectureProgress = asyncHandler(async (req, res) => {
   const { watchedSeconds = 0, completed = false } = req.body;
   const lecture = await Lecture.findById(req.params.id);
-  if (!lecture) throw new ApiError(404, 'Lecture not found.');
+  if (!lecture || (req.user.role === 'student' && !lecture.isPublished)) {
+    throw new ApiError(404, 'Lecture not found.');
+  }
 
   const hasAccess = await verifySubjectAccess(req.user, lecture.subjectId);
   if (!hasAccess) throw new ApiError(403, 'Access denied.');
@@ -125,7 +133,8 @@ exports.updateLectureProgress = asyncHandler(async (req, res) => {
     });
   }
 
-  progress.watchedSeconds = Math.max(progress.watchedSeconds, Number(watchedSeconds) || 0);
+  const safeWatched = Math.max(0, Math.min(Number(watchedSeconds) || 0, (lecture.durationSeconds || 3600) * 2));
+  progress.watchedSeconds = Math.max(progress.watchedSeconds, safeWatched);
   if (progress.watchedSeconds >= lecture.durationSeconds * 0.8 || completed) {
     progress.completed = true;
     progress.attended = true;
@@ -162,13 +171,16 @@ exports.getAssignments = asyncHandler(async (req, res) => {
   const subjectIds = (req.user.enrolledSubjects || []).map((id) => new mongoose.Types.ObjectId(id));
   const filter = { isPublished: true };
 
-  if (req.user.role === 'student') {
-    filter.subjectId = req.query.subjectId ? req.query.subjectId : { $in: subjectIds };
-    if (req.query.subjectId && !(await verifySubjectAccess(req.user, req.query.subjectId))) {
+  if (req.query.subjectId) {
+    if (!isValidObjectId(String(req.query.subjectId))) {
+      throw new ApiError(400, 'Invalid subjectId parameter.');
+    }
+    if (req.user.role === 'student' && !(await verifySubjectAccess(req.user, req.query.subjectId))) {
       throw new ApiError(403, 'Access denied.');
     }
-  } else if (req.query.subjectId) {
     filter.subjectId = req.query.subjectId;
+  } else if (req.user.role === 'student') {
+    filter.subjectId = { $in: subjectIds };
   }
 
   const assignments = await Assignment.find(filter)
@@ -224,7 +236,9 @@ exports.getAssignmentById = asyncHandler(async (req, res) => {
     .populate('subjectId', 'name code teacherName color')
     .populate('moduleId', 'title')
     .lean();
-  if (!assignment) throw new ApiError(404, 'Assignment not found.');
+  if (!assignment || (req.user.role === 'student' && !assignment.isPublished)) {
+    throw new ApiError(404, 'Assignment not found.');
+  }
 
   const hasAccess = await verifySubjectAccess(req.user, assignment.subjectId._id);
   if (!hasAccess) throw new ApiError(403, 'Access denied.');
@@ -247,7 +261,9 @@ exports.getAssignmentById = asyncHandler(async (req, res) => {
 
 exports.submitAssignment = asyncHandler(async (req, res) => {
   const assignment = await Assignment.findById(req.params.id);
-  if (!assignment) throw new ApiError(404, 'Assignment not found.');
+  if (!assignment || (req.user.role === 'student' && !assignment.isPublished)) {
+    throw new ApiError(404, 'Assignment not found.');
+  }
 
   const hasAccess = await verifySubjectAccess(req.user, assignment.subjectId);
   if (!hasAccess) throw new ApiError(403, 'Access denied.');
@@ -279,7 +295,21 @@ exports.submitAssignment = asyncHandler(async (req, res) => {
 
   let parsedQuestions = [];
   if (questionAnswers) {
-    parsedQuestions = typeof questionAnswers === 'string' ? JSON.parse(questionAnswers) : questionAnswers;
+    try {
+      const rawParsed = typeof questionAnswers === 'string' ? JSON.parse(questionAnswers) : questionAnswers;
+      if (!Array.isArray(rawParsed)) {
+        throw new Error('questionAnswers must be an array');
+      }
+      parsedQuestions = rawParsed
+        .filter((item) => item && isValidObjectId(String(item.questionId || '')))
+        .map((item) => ({
+          questionId: item.questionId,
+          answerText: item.answerText ? String(item.answerText).slice(0, 15000) : '',
+          codeText: item.codeText ? String(item.codeText).slice(0, 30000) : '',
+        }));
+    } catch {
+      throw new ApiError(400, 'Invalid questionAnswers payload.');
+    }
   }
 
   const prevCount = await AssignmentSubmission.countDocuments({
@@ -324,10 +354,16 @@ exports.submitAssignment = asyncHandler(async (req, res) => {
 exports.getQuizzes = asyncHandler(async (req, res) => {
   const subjectIds = (req.user.enrolledSubjects || []).map((id) => new mongoose.Types.ObjectId(id));
   const filter = { isPublished: true };
-  if (req.user.role === 'student') {
-    filter.subjectId = req.query.subjectId ? req.query.subjectId : { $in: subjectIds };
-  } else if (req.query.subjectId) {
+  if (req.query.subjectId) {
+    if (!isValidObjectId(String(req.query.subjectId))) {
+      throw new ApiError(400, 'Invalid subjectId parameter.');
+    }
+    if (req.user.role === 'student' && !(await verifySubjectAccess(req.user, req.query.subjectId))) {
+      throw new ApiError(403, 'Access denied to this subject.');
+    }
     filter.subjectId = req.query.subjectId;
+  } else if (req.user.role === 'student') {
+    filter.subjectId = { $in: subjectIds };
   }
 
   const [quizzes, attempts] = await Promise.all([
@@ -353,7 +389,9 @@ exports.getQuizzes = asyncHandler(async (req, res) => {
 
 exports.getQuizDetail = asyncHandler(async (req, res) => {
   const quiz = await Quiz.findById(req.params.id).populate('subjectId', 'name code color').lean();
-  if (!quiz) throw new ApiError(404, 'Quiz not found.');
+  if (!quiz || (req.user.role === 'student' && !quiz.isPublished)) {
+    throw new ApiError(404, 'Quiz not found.');
+  }
 
   const hasAccess = await verifySubjectAccess(req.user, quiz.subjectId._id);
   if (!hasAccess) throw new ApiError(403, 'Access denied.');
@@ -388,7 +426,9 @@ exports.getQuizDetail = asyncHandler(async (req, res) => {
 exports.submitQuiz = asyncHandler(async (req, res) => {
   const { answers = [] } = req.body;
   const quiz = await Quiz.findById(req.params.id);
-  if (!quiz) throw new ApiError(404, 'Quiz not found.');
+  if (!quiz || (req.user.role === 'student' && !quiz.isPublished)) {
+    throw new ApiError(404, 'Quiz not found.');
+  }
 
   const hasAccess = await verifySubjectAccess(req.user, quiz.subjectId);
   if (!hasAccess) throw new ApiError(403, 'Access denied.');
@@ -476,10 +516,16 @@ exports.submitQuiz = asyncHandler(async (req, res) => {
 exports.getContests = asyncHandler(async (req, res) => {
   const subjectIds = (req.user.enrolledSubjects || []).map((id) => new mongoose.Types.ObjectId(id));
   const filter = { isPublished: true };
-  if (req.user.role === 'student') {
-    filter.subjectId = req.query.subjectId ? req.query.subjectId : { $in: subjectIds };
-  } else if (req.query.subjectId) {
+  if (req.query.subjectId) {
+    if (!isValidObjectId(String(req.query.subjectId))) {
+      throw new ApiError(400, 'Invalid subjectId parameter.');
+    }
+    if (req.user.role === 'student' && !(await verifySubjectAccess(req.user, req.query.subjectId))) {
+      throw new ApiError(403, 'Access denied to this subject.');
+    }
     filter.subjectId = req.query.subjectId;
+  } else if (req.user.role === 'student') {
+    filter.subjectId = { $in: subjectIds };
   }
 
   const [contests, submissions] = await Promise.all([
@@ -504,7 +550,9 @@ exports.getContests = asyncHandler(async (req, res) => {
 
 exports.getContestDetail = asyncHandler(async (req, res) => {
   const contest = await Contest.findById(req.params.id).populate('subjectId', 'name code color').lean();
-  if (!contest) throw new ApiError(404, 'Contest not found.');
+  if (!contest || (req.user.role === 'student' && !contest.isPublished)) {
+    throw new ApiError(404, 'Contest not found.');
+  }
 
   const hasAccess = await verifySubjectAccess(req.user, contest.subjectId._id);
   if (!hasAccess) throw new ApiError(403, 'Access denied.');
@@ -521,14 +569,17 @@ exports.getContestDetail = asyncHandler(async (req, res) => {
 
   const now = new Date();
   const status = now < new Date(contest.startTime) ? 'upcoming' : now <= new Date(contest.endTime) ? 'live' : 'past';
+  const hideQuestions = req.user.role === 'student' && status === 'upcoming';
 
   res.json({
     success: true,
     contest: { ...contest, status },
-    questions: questions.map((q) => ({
-      ...q,
-      options: (q.options || []).map((o) => ({ label: o.label, text: o.text })),
-    })),
+    questions: hideQuestions
+      ? []
+      : questions.map((q) => ({
+          ...q,
+          options: (q.options || []).map((o) => ({ label: o.label, text: o.text })),
+        })),
     mySubmission,
     leaderboard,
   });
@@ -537,10 +588,17 @@ exports.getContestDetail = asyncHandler(async (req, res) => {
 exports.submitContest = asyncHandler(async (req, res) => {
   const { answers = [], timeTakenSeconds = 0 } = req.body;
   const contest = await Contest.findById(req.params.id);
-  if (!contest) throw new ApiError(404, 'Contest not found.');
+  if (!contest || (req.user.role === 'student' && !contest.isPublished)) {
+    throw new ApiError(404, 'Contest not found.');
+  }
 
   const hasAccess = await verifySubjectAccess(req.user, contest.subjectId);
   if (!hasAccess) throw new ApiError(403, 'Access denied.');
+
+  const now = new Date();
+  if (req.user.role === 'student' && now < new Date(contest.startTime)) {
+    throw new ApiError(403, 'Contest has not started yet.');
+  }
 
   const questions = await ContestQuestion.find({ contestId: contest._id }).sort({ order: 1 }).lean();
   const ansMap = new Map(answers.map((a) => [String(a.questionId), a]));

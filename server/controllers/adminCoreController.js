@@ -21,6 +21,7 @@ const StudentRequest = require('../models/StudentRequest');
 const StudentTarget = require('../models/StudentTarget');
 const QuestionOfTheDay = require('../models/QuestionOfTheDay');
 const AcademySetting = require('../models/AcademySetting');
+const SecurityAuditLog = require('../models/SecurityAuditLog');
 const User = require('../models/User');
 const StudentProfile = require('../models/StudentProfile');
 const XPTransaction = require('../models/XPTransaction');
@@ -29,6 +30,16 @@ const { generateStudentId } = require('../services/studentIdService');
 const { createNotification, notifyClassOrAll, getSocketIO } = require('../services/notificationService');
 const { awardXP } = require('../services/xpService');
 const { DEFAULT_GRADING_SCALE } = require('../services/scorecardService');
+const { revokeAllUserSessions } = require('../middleware/auth');
+const { isAuthorizedAdminEmail } = require('../middleware/rbac');
+const { logSecurityEvent } = require('../services/auditService');
+const { validatePasswordStrength } = require('../utils/passwordPolicy');
+const {
+  escapeRegExp,
+  pickAllowedFields,
+  isValidObjectId,
+  isSafeHttpOrRelativeUrl,
+} = require('../utils/sanitize');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 
@@ -110,26 +121,36 @@ exports.getOverview = asyncHandler(async (_req, res) => {
 exports.getStudents = asyncHandler(async (req, res) => {
   const { search = '', classId = '', status = '', page = 1, limit = 50 } = req.query;
   const filter = { role: 'student' };
-  if (classId && classId !== 'all') filter.classId = classId;
+  if (classId && classId !== 'all') {
+    if (!isValidObjectId(String(classId))) throw new ApiError(400, 'Invalid classId filter.');
+    filter.classId = classId;
+  }
   if (status === 'active') filter.isActive = true;
   if (status === 'inactive') filter.isActive = false;
   if (search) {
-    filter.$or = [
-      { fullName: { $regex: search, $options: 'i' } },
-      { email: { $regex: search, $options: 'i' } },
-      { studentId: { $regex: search, $options: 'i' } },
-      { phone: { $regex: search, $options: 'i' } },
-    ];
+    const safeRegex = escapeRegExp(String(search).trim().slice(0, 80));
+    if (safeRegex) {
+      filter.$or = [
+        { fullName: { $regex: safeRegex, $options: 'i' } },
+        { email: { $regex: safeRegex, $options: 'i' } },
+        { studentId: { $regex: safeRegex, $options: 'i' } },
+        { phone: { $regex: safeRegex, $options: 'i' } },
+      ];
+    }
   }
 
-  const skip = (Number(page) - 1) * Number(limit);
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
+  const skip = (pageNum - 1) * limitNum;
+
   const [students, total] = await Promise.all([
     User.find(filter)
+      .select('-googleId -__v -resetPasswordToken -emailVerificationToken -mfaSecret -mfaRecoveryHashes')
       .populate('classId', 'number name')
       .populate('enrolledSubjects', 'name code')
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(Number(limit))
+      .limit(limitNum)
       .lean(),
     User.countDocuments(filter),
   ]);
@@ -158,7 +179,14 @@ exports.createStudent = asyncHandler(async (req, res) => {
   if (!fullName || !email || !password) {
     throw new ApiError(400, 'Full name, email, and password are required.');
   }
-  const normalizedEmail = email.toLowerCase().trim();
+  const normalizedEmail = String(email).toLowerCase().trim();
+  const strength = validatePasswordStrength(password, [normalizedEmail.split('@')[0]]);
+  if (!strength.valid) {
+    throw new ApiError(400, strength.message);
+  }
+  if (await isAuthorizedAdminEmail(normalizedEmail)) {
+    throw new ApiError(403, 'Cannot assign student account to an authorized administrator email.');
+  }
   if (await User.findOne({ email: normalizedEmail })) {
     throw new ApiError(409, 'Email is already registered.');
   }
@@ -193,6 +221,15 @@ exports.createStudent = asyncHandler(async (req, res) => {
     totalXP: 0,
   });
 
+  await logSecurityEvent({
+    event: 'ADMIN_STUDENT_CREATED',
+    severity: 'medium',
+    outcome: 'success',
+    req,
+    targetType: 'User',
+    targetId: student._id,
+  });
+
   res.status(201).json({ success: true, student: student.toSafeJSON() });
 });
 
@@ -201,11 +238,16 @@ exports.updateStudent = asyncHandler(async (req, res) => {
   const student = await User.findOne({ _id: req.params.id, role: 'student' });
   if (!student) throw new ApiError(404, 'Student not found.');
 
-  if (fullName) student.fullName = fullName.trim();
-  if (phone !== undefined) student.phone = phone;
+  if (fullName) student.fullName = String(fullName).trim();
+  if (phone !== undefined) student.phone = String(phone);
   if (classId !== undefined) student.classId = classId || null;
   if (Array.isArray(enrolledSubjects)) student.enrolledSubjects = enrolledSubjects;
-  if (typeof isActive === 'boolean') student.isActive = isActive;
+  if (typeof isActive === 'boolean') {
+    student.isActive = isActive;
+    if (!isActive) {
+      await revokeAllUserSessions(student._id);
+    }
+  }
 
   await student.save();
   const profileUpdate = { classId: student.classId };
@@ -218,25 +260,52 @@ exports.updateStudent = asyncHandler(async (req, res) => {
     { upsert: true }
   );
 
+  await logSecurityEvent({
+    event: 'ADMIN_STUDENT_UPDATED',
+    severity: 'medium',
+    outcome: 'success',
+    req,
+    targetType: 'User',
+    targetId: student._id,
+  });
+
   res.json({ success: true, student: student.toSafeJSON() });
 });
 
 exports.resetStudentPassword = asyncHandler(async (req, res) => {
   const { newPassword } = req.body;
-  if (!newPassword || newPassword.length < 8) {
-    throw new ApiError(400, 'New password must be at least 8 characters.');
+  if (!newPassword) {
+    throw new ApiError(400, 'New password is required.');
   }
   const student = await User.findOne({ _id: req.params.id, role: 'student' });
   if (!student) throw new ApiError(404, 'Student not found.');
 
+  const strength = validatePasswordStrength(newPassword, [student.email.split('@')[0]]);
+  if (!strength.valid) {
+    throw new ApiError(400, strength.message);
+  }
+
   student.passwordHash = await User.hashPassword(newPassword);
+  student.failedLoginAttempts = 0;
+  student.lockUntil = null;
   await student.save();
+  await revokeAllUserSessions(student._id);
+
+  await logSecurityEvent({
+    event: 'ADMIN_STUDENT_PASSWORD_RESET',
+    severity: 'high',
+    outcome: 'success',
+    req,
+    targetType: 'User',
+    targetId: student._id,
+  });
 
   res.json({ success: true, message: 'Student password reset successfully.' });
 });
 
 exports.getStudentPerformance = asyncHandler(async (req, res) => {
   const student = await User.findOne({ _id: req.params.id, role: 'student' })
+    .select('-googleId -__v')
     .populate('classId', 'number name')
     .populate('enrolledSubjects', 'name code')
     .lean();
@@ -333,7 +402,16 @@ exports.createClass = asyncHandler(async (req, res) => {
 });
 
 exports.updateClass = asyncHandler(async (req, res) => {
-  const cls = await ClassModel.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true });
+  const updates = pickAllowedFields(req.body, [
+    'number',
+    'name',
+    'description',
+    'levelBadge',
+    'accentColor',
+    'faculty',
+    'isActive',
+  ]);
+  const cls = await ClassModel.findByIdAndUpdate(req.params.id, updates, { new: true, runValidators: true });
   if (!cls) throw new ApiError(404, 'Class not found.');
   res.json({ success: true, classInfo: cls });
 });
@@ -389,7 +467,21 @@ exports.createSubject = asyncHandler(async (req, res) => {
 });
 
 exports.updateSubject = asyncHandler(async (req, res) => {
-  const updates = { ...req.body };
+  const updates = pickAllowedFields(req.body, [
+    'name',
+    'code',
+    'classId',
+    'description',
+    'icon',
+    'iconUrl',
+    'color',
+    'teacherName',
+    'teacherEmail',
+    'credits',
+    'attendanceCutoff',
+    'provisionalScorecardVisible',
+    'isActive',
+  ]);
   if (req.file) {
     const uploaded = await uploadAsset(req.file, 'vashisth-academy/subjects');
     if (uploaded) updates.iconUrl = uploaded.url;
@@ -446,7 +538,17 @@ exports.createCourse = asyncHandler(async (req, res) => {
 });
 
 exports.updateCourse = asyncHandler(async (req, res) => {
-  const course = await Course.findByIdAndUpdate(req.params.id, req.body, { new: true });
+  const updates = pickAllowedFields(req.body, [
+    'title',
+    'code',
+    'subjectId',
+    'classId',
+    'description',
+    'instructorName',
+    'featuredDark',
+    'isPublished',
+  ]);
+  const course = await Course.findByIdAndUpdate(req.params.id, updates, { new: true, runValidators: true });
   if (!course) throw new ApiError(404, 'Course not found.');
   res.json({ success: true, course });
 });
@@ -527,8 +629,14 @@ exports.createLecture = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Title, subject, and class are required.');
   }
 
-  let thumbnailUrl = req.body.thumbnailUrl || '';
-  let notesUrl = req.body.notesUrl || '';
+  let thumbnailUrl = req.body.thumbnailUrl ? String(req.body.thumbnailUrl).trim() : '';
+  let notesUrl = req.body.notesUrl ? String(req.body.notesUrl).trim() : '';
+  if (thumbnailUrl && !isSafeHttpOrRelativeUrl(thumbnailUrl)) {
+    throw new ApiError(400, 'Invalid thumbnailUrl protocol.');
+  }
+  if (notesUrl && !isSafeHttpOrRelativeUrl(notesUrl)) {
+    throw new ApiError(400, 'Invalid notesUrl protocol.');
+  }
   let notesName = '';
 
   if (req.files) {
@@ -621,8 +729,31 @@ exports.updateLecture = asyncHandler(async (req, res) => {
   const existingLecture = await Lecture.findById(req.params.id);
   if (!existingLecture) throw new ApiError(404, 'Lecture not found.');
 
-  const { startTime, endTime, roomNo, removeNotes, removeThumbnail, ...rest } = req.body;
-  const updates = { ...rest };
+  const { startTime, endTime, roomNo, removeNotes, removeThumbnail } = req.body;
+  const updates = pickAllowedFields(req.body, [
+    'title',
+    'description',
+    'subjectId',
+    'classId',
+    'courseId',
+    'moduleId',
+    'topic',
+    'durationSeconds',
+    'durationLabel',
+    'xpReward',
+    'xpMultiplier',
+    'isPublished',
+    'releaseDate',
+    'thumbnailUrl',
+    'notesUrl',
+    'notesName',
+  ]);
+  if (updates.thumbnailUrl && !isSafeHttpOrRelativeUrl(updates.thumbnailUrl)) {
+    throw new ApiError(400, 'Invalid thumbnailUrl protocol.');
+  }
+  if (updates.notesUrl && !isSafeHttpOrRelativeUrl(updates.notesUrl)) {
+    throw new ApiError(400, 'Invalid notesUrl protocol.');
+  }
   if (updates.isPublished !== undefined) {
     updates.isPublished = updates.isPublished !== 'false' && updates.isPublished !== false;
   }
@@ -880,6 +1011,16 @@ exports.markAttendance = asyncHandler(async (req, res) => {
     }
   }
 
+  await logSecurityEvent({
+    event: 'ADMIN_ATTENDANCE_MARKED',
+    severity: 'info',
+    outcome: 'success',
+    req,
+    targetType: 'Subject',
+    targetId: subjectId,
+    details: { count: entries.length },
+  });
+
   res.json({ success: true, message: 'Attendance recorded and synced to lectures, XP & scorecards.' });
 });
 
@@ -926,6 +1067,11 @@ exports.createCalendarEvent = asyncHandler(async (req, res) => {
     });
   }
 
+  const cleanMeetingUrl = String(meetingUrl || '').trim();
+  if (cleanMeetingUrl && !isSafeHttpOrRelativeUrl(cleanMeetingUrl)) {
+    throw new ApiError(400, 'Meeting URL must use http:// or https://.');
+  }
+
   const event = await CalendarEvent.create({
     title: resolvedTitle,
     topic: (topic || resolvedTitle).trim(),
@@ -938,7 +1084,7 @@ exports.createCalendarEvent = asyncHandler(async (req, res) => {
     endTime: endDt,
     linkUrl: createdLecture ? `/student/lectures/${createdLecture._id}` : '',
     roomNo: String(roomNo || '').trim(),
-    meetingUrl: String(meetingUrl || '').trim(),
+    meetingUrl: cleanMeetingUrl,
     createdBy: req.user._id,
   });
 
@@ -1090,8 +1236,16 @@ exports.getSettings = asyncHandler(async (_req, res) => {
 });
 
 exports.updateSettings = asyncHandler(async (req, res) => {
-  const updates = { ...req.body };
-  delete updates.adminEmails;
+  const updates = pickAllowedFields(req.body, [
+    'academyName',
+    'tagline',
+    'logoUrl',
+    'supportEmail',
+    'defaultProvisionalVisible',
+    'xpConfig',
+    'gradingScale',
+    'notificationPrefs',
+  ]);
   if (req.file) {
     const up = await uploadAsset(req.file, 'vashisth-academy/branding');
     if (up) updates.logoUrl = up.url;
@@ -1102,6 +1256,15 @@ exports.updateSettings = asyncHandler(async (req, res) => {
     { $set: updates },
     { upsert: true, new: true }
   );
+
+  await logSecurityEvent({
+    event: 'ADMIN_SETTINGS_UPDATED',
+    severity: 'medium',
+    outcome: 'success',
+    req,
+    targetType: 'AcademySetting',
+    targetId: 'global',
+  });
 
   res.json({ success: true, settings });
 });
@@ -1157,8 +1320,11 @@ exports.grantAdminAccess = asyncHandler(async (req, res) => {
   if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
     throw new ApiError(400, 'Please enter a valid email address.');
   }
-  if (password && String(password).length < 8) {
-    throw new ApiError(400, 'Password must be at least 8 characters long.');
+  if (password) {
+    const strength = validatePasswordStrength(String(password), [normalizedEmail.split('@')[0]]);
+    if (!strength.valid) {
+      throw new ApiError(400, strength.message);
+    }
   }
 
   let settings = await AcademySetting.findOne({ key: 'global' });
@@ -1209,6 +1375,15 @@ exports.grantAdminAccess = asyncHandler(async (req, res) => {
     });
   }
 
+  await logSecurityEvent({
+    event: 'ADMIN_ACCESS_GRANTED',
+    severity: 'high',
+    outcome: 'success',
+    req,
+    targetType: 'AdminEmail',
+    targetId: normalizedEmail,
+  });
+
   res.status(201).json({
     success: true,
     message: user
@@ -1224,7 +1399,7 @@ exports.revokeAdminAccess = asyncHandler(async (req, res) => {
   if (!normalizedEmail) {
     throw new ApiError(400, 'Email address is required.');
   }
-  if (normalizedEmail === env.ADMIN_EMAIL) {
+  if (env.ADMIN_EMAIL && normalizedEmail === env.ADMIN_EMAIL) {
     throw new ApiError(403, 'Primary academy administrator access cannot be revoked.');
   }
   if (req.user?.email?.toLowerCase().trim() === normalizedEmail) {
@@ -1240,10 +1415,34 @@ exports.revokeAdminAccess = asyncHandler(async (req, res) => {
   if (user && user.role === 'admin') {
     user.role = 'student';
     await user.save();
+    await revokeAllUserSessions(user._id);
   }
+
+  await logSecurityEvent({
+    event: 'ADMIN_ACCESS_REVOKED',
+    severity: 'high',
+    outcome: 'success',
+    req,
+    targetType: 'AdminEmail',
+    targetId: normalizedEmail,
+  });
 
   res.json({
     success: true,
     message: `Admin access revoked for ${normalizedEmail}.`,
   });
+});
+
+exports.getAuditLogs = asyncHandler(async (req, res) => {
+  const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
+  const filter = {};
+  if (req.query.severity) filter.severity = String(req.query.severity);
+  if (req.query.event) filter.event = String(req.query.event);
+
+  const logs = await SecurityAuditLog.find(filter)
+    .sort({ createdAt: -1 })
+    .limit(limit)
+    .lean();
+
+  res.json({ success: true, logs });
 });

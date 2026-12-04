@@ -24,6 +24,7 @@ const Bookmark = require('../models/Bookmark');
 const QuestionOfTheDay = require('../models/QuestionOfTheDay');
 const { verifySubjectAccess } = require('../middleware/rbac');
 const { awardXP, syncAttendedLectureRewards } = require('../services/xpService');
+const { isValidObjectId } = require('../utils/sanitize');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 
@@ -444,7 +445,12 @@ exports.getSubjectDashboard = asyncHandler(async (req, res) => {
       difficulty: m.difficulty,
       instructions: m.instructions,
       questionsCount: m.questions?.length || 0,
-      questions: m.questions,
+      questions: (m.questions || []).map((q) => ({
+        _id: q._id,
+        prompt: q.prompt,
+        codingChallenge: q.codingChallenge,
+        marks: q.marks,
+      })),
       totalMarks: m.totalMarks,
       xpReward: m.xpReward,
       myAttempt: myAttempt || null,
@@ -654,18 +660,22 @@ exports.getTargets = asyncHandler(async (req, res) => {
 });
 
 exports.createTarget = asyncHandler(async (req, res) => {
-  const { title, metricType, targetValue, deadline, subjectId = null, weekLabel = 'This Week' } = req.body;
+  const { title, metricType = 'custom', targetValue, deadline, subjectId = null, weekLabel = 'This Week' } = req.body;
   if (!title || !targetValue) {
     throw new ApiError(400, 'Target title and target value are required.');
+  }
+
+  if (subjectId && !(await verifySubjectAccess(req.user, subjectId))) {
+    throw new ApiError(403, 'Access denied to this subject.');
   }
 
   const target = await StudentTarget.create({
     studentId: req.user._id,
     kind: 'target',
     subjectId: subjectId || null,
-    weekLabel: weekLabel || 'This Week',
-    title: title.trim(),
-    metricType: metricType || 'custom',
+    weekLabel: String(weekLabel || 'This Week').trim(),
+    title: String(title).trim(),
+    metricType,
     targetValue: Number(targetValue),
     deadline: deadline ? new Date(deadline) : new Date(Date.now() + 7 * 86400000),
     xpReward: 25,
@@ -677,6 +687,10 @@ exports.createTarget = asyncHandler(async (req, res) => {
 exports.updateTarget = asyncHandler(async (req, res) => {
   const target = await StudentTarget.findOne({ _id: req.params.id, studentId: req.user._id });
   if (!target) throw new ApiError(404, 'Target not found.');
+
+  if (target.kind !== 'target' || target.metricType !== 'custom') {
+    throw new ApiError(403, 'System metric and mentor-assigned targets are updated automatically.');
+  }
 
   if (req.body.currentValue !== undefined) {
     target.currentValue = Math.max(0, Number(req.body.currentValue));
@@ -853,14 +867,17 @@ exports.createRequest = asyncHandler(async (req, res) => {
   if (!category || !title || !description) {
     throw new ApiError(400, 'Category, title, and description are required.');
   }
+  if (subjectId && !(await verifySubjectAccess(req.user, subjectId))) {
+    throw new ApiError(403, 'Access denied to this subject.');
+  }
 
   const request = await StudentRequest.create({
     studentId: req.user._id,
     classId: req.user.classId || null,
     subjectId: subjectId || null,
     category,
-    title: title.trim(),
-    description: description.trim(),
+    title: String(title).trim(),
+    description: String(description).trim(),
   });
 
   res.status(201).json({ success: true, request });
@@ -870,6 +887,9 @@ exports.getLeaderboard = asyncHandler(async (req, res) => {
   const { classId, period = 'month' } = req.query;
   const userFilter = { role: 'student', isActive: true };
   if (classId && classId !== 'all') {
+    if (!isValidObjectId(String(classId))) {
+      throw new ApiError(400, 'Invalid classId filter.');
+    }
     userFilter.classId = classId;
   }
 
@@ -998,7 +1018,9 @@ exports.getQOTD = asyncHandler(async (req, res) => {
 exports.submitQOTD = asyncHandler(async (req, res) => {
   const { selectedOption } = req.body;
   const qotd = await QuestionOfTheDay.findById(req.params.id);
-  if (!qotd) throw new ApiError(404, 'Question of the day not found.');
+  if (!qotd || !qotd.isActive || (qotd.expiresAt && qotd.expiresAt <= new Date())) {
+    throw new ApiError(404, 'Question of the day is unavailable or expired.');
+  }
 
   const existing = qotd.attempts.find((a) => a.studentId.toString() === req.user._id.toString());
   if (existing) {
@@ -1057,7 +1079,9 @@ exports.toggleBookmark = asyncHandler(async (req, res) => {
 exports.submitMockInterview = asyncHandler(async (req, res) => {
   const { responses } = req.body;
   const interview = await MockInterview.findById(req.params.id);
-  if (!interview) throw new ApiError(404, 'Mock interview not found.');
+  if (!interview || (req.user.role === 'student' && !interview.isPublished)) {
+    throw new ApiError(404, 'Mock interview not found.');
+  }
 
   const hasAccess = await verifySubjectAccess(req.user, interview.subjectId);
   if (!hasAccess) throw new ApiError(403, 'Access denied.');

@@ -3,19 +3,14 @@ import axios from 'axios';
 const rawApiBase = String(import.meta.env.VITE_API_URL || '/api').trim().replace(/\/+$/, '');
 const API_BASE = rawApiBase === '' ? '/api' : rawApiBase.endsWith('/api') ? rawApiBase : `${rawApiBase}/api`;
 const BACKEND_ORIGIN = API_BASE.startsWith('http') ? API_BASE.replace(/\/api\/?$/, '') : '';
-const TOKEN_STORAGE_KEY = 'va_auth_token';
 
+// Auth tokens stay in HttpOnly cookies; short-lived access token is kept in JS memory only (never localStorage)
 let memoryCsrfToken = '';
 let memoryAuthToken = '';
-
-try {
-  memoryAuthToken = localStorage.getItem(TOKEN_STORAGE_KEY) || '';
-} catch {
-  memoryAuthToken = '';
-}
+let refreshPromise = null;
 
 export function setCsrfToken(token) {
-  if (token) memoryCsrfToken = token;
+  memoryCsrfToken = token || '';
 }
 
 export function getAuthToken() {
@@ -24,12 +19,6 @@ export function getAuthToken() {
 
 export function setAuthToken(token) {
   memoryAuthToken = token || '';
-  try {
-    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    else localStorage.removeItem(TOKEN_STORAGE_KEY);
-  } catch {
-    // ignore storage quota/privacy mode errors
-  }
 }
 
 function getCookie(name) {
@@ -42,7 +31,17 @@ function getCookie(name) {
 const api = axios.create({
   baseURL: API_BASE,
   withCredentials: true,
+  timeout: 25000,
 });
+
+const NO_REFRESH_PATHS = new Set([
+  '/auth/login',
+  '/auth/register',
+  '/auth/google',
+  '/auth/refresh',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+]);
 
 api.interceptors.request.use((config) => {
   if (memoryAuthToken && !config.headers.Authorization) {
@@ -68,7 +67,49 @@ api.interceptors.response.use(
     }
     return response;
   },
-  (error) => {
+  async (error) => {
+    const originalConfig = error.config || {};
+    const status = error.response?.status;
+    const reqUrl = String(originalConfig.url || '').split('?')[0];
+
+    if (status === 401 && !originalConfig._retry && !NO_REFRESH_PATHS.has(reqUrl)) {
+      originalConfig._retry = true;
+      try {
+        if (!refreshPromise) {
+          refreshPromise = axios
+            .post(
+              `${API_BASE}/auth/refresh`,
+              {},
+              {
+                withCredentials: true,
+                headers: (() => {
+                  const csrf = getCookie('va_csrf') || memoryCsrfToken;
+                  return csrf ? { 'X-CSRF-Token': csrf } : {};
+                })(),
+              }
+            )
+            .then((res) => {
+              if (res.data?.csrfToken) setCsrfToken(res.data.csrfToken);
+              if (res.data?.token) setAuthToken(res.data.token);
+              return res.data;
+            })
+            .finally(() => {
+              refreshPromise = null;
+            });
+        }
+        await refreshPromise;
+        if (memoryAuthToken) {
+          originalConfig.headers = {
+            ...(originalConfig.headers || {}),
+            Authorization: `Bearer ${memoryAuthToken}`,
+          };
+        }
+        return api(originalConfig);
+      } catch {
+        setAuthToken('');
+      }
+    }
+
     const message =
       error.response?.data?.message ||
       error.message ||
@@ -77,15 +118,31 @@ api.interceptors.response.use(
   }
 );
 
+export function isSafeUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return !/[\r\n\0]/.test(trimmed);
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export function resolveAssetUrl(url) {
-  if (!url) return '';
-  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('/logo')) {
-    return url;
+  if (!isSafeUrl(url)) return '';
+  const trimmed = url.trim();
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('/logo')) {
+    return trimmed;
   }
-  if (url.startsWith('/uploads')) {
-    return BACKEND_ORIGIN ? `${BACKEND_ORIGIN}${url}` : url;
+  if (trimmed.startsWith('/uploads')) {
+    return BACKEND_ORIGIN ? `${BACKEND_ORIGIN}${trimmed}` : trimmed;
   }
-  return url;
+  return trimmed;
 }
 
 export default api;
